@@ -126,28 +126,48 @@ instead, so `--endpoint https://api.anthropic.com` answers with `anthropic/claud
 than a reseller's copy. Without `--endpoint` or `--provider`, ties between identical ids go to the
 vendor's own entry.
 
+Several providers on one host are ranked by how much of the endpoint path their documented API URL
+shares. When that decides nothing between a vendor and its subscription plan (`zai` /
+`zai-coding-plan`, `zhipuai` / `zhipuai-coding-plan`, `minimax` / `minimax-coding-plan`: same id plus
+`-coding-plan`, `-code-plan`, `-token-plan` or `-step-plan`, optionally followed by a region such as
+`-cn`) and the endpoint path has an
+`anthropic` or `coding` segment, the plan's catalogue comes first. Those endpoints exist for coding
+tools such as Claude Code, whose users are mostly plan subscribers, and a plan key can only call the
+plan's models: z.ai answers a pay-as-you-go model with a 429 on a plan key, while a plan model is
+still one the endpoint serves. Every other tie keeps the vendor first. `resolve` and `latest` walk
+the providers in that same order.
+
 Exits 1 when nothing matches, so it composes in scripts.
 
 #### Pick the latest model per tier
 
 `latest` answers "which model should I be on?" for an endpoint: the newest flagship of the current
 generation (`opus`) and its fast sibling (`sonnet` and `haiku`), out of the provider's own catalogue.
-Batch and free routes, moving `~vendor/…` aliases, deprecated entries, models that cannot call tools
-and vision / speech / preview / experimental variants are left out:
+Batch and free routes, moving `~vendor/…` aliases, deprecated entries, models that cannot call tools,
+vision / speech / preview / experimental variants and domain-specialised variants (`-legal`,
+`-healthcare`, `-fin`, `-cybersecurity`, `-security`, `-safeguard`, `-search`, `-research`,
+`-translate`, `-image`, roleplay tunes…) are left out. A fast model whose family adds anything but
+fast tokens to the flagship's (`glm-flash-legal` next to `glm`) is not taken as its fast sibling
+either. On a host with a vendor and its plan catalogue, an `anthropic` or `coding` endpoint answers
+from the plan (see [Resolve](#resolve-a-model-against-its-endpoint)):
 
 ```bash
 llm-models latest --endpoint https://api.z.ai/api/anthropic
-# Provider:  zai
-# opus:    zai/glm-5.3 (1M context, 131.1K out)
-# sonnet:  zai/glm-5.3-flash (1M context, 131.1K out)
-# haiku:   zai/glm-5.3-flash (1M context, 131.1K out)
+# Provider:  zai-coding-plan
+# opus:    zai-coding-plan/glm-5.4 (1M context, 131.1K out)
+# sonnet:  zai-coding-plan/glm-5.3-flash (1M context, 131.1K out)
+# haiku:   zai-coding-plan/glm-5.3-flash (1M context, 131.1K out)
 
 # One tab-separated line per tier, for scripts
 llm-models latest --endpoint https://api.z.ai/api/anthropic \
   --field tier,id,context_length,output_limit
-# opus	zai/glm-5.3	1000000	131072
-# sonnet	zai/glm-5.3-flash	1000000	131072
-# haiku	zai/glm-5.3-flash	1000000	131072
+# opus	zai-coding-plan/glm-5.4	1000000	131072
+# sonnet	zai-coding-plan/glm-5.3-flash	1000000	131072
+# haiku	zai-coding-plan/glm-5.3-flash	1000000	131072
+
+# The pay-as-you-go catalogue, by provider id
+llm-models latest --provider zai --tier opus --field id
+# zai/glm-5.3
 
 # Narrow a multi-vendor catalogue; Claude tiers map literally
 llm-models latest --endpoint https://openrouter.ai/api --filter anthropic/ --tier sonnet --field id
@@ -621,7 +641,8 @@ const resolved = await resolveModel("glm-5.3", {
 
 // Newest flagship and fast model per tier for that endpoint
 const latest = await latestModels({ endpoint: "https://api.z.ai/api/anthropic" });
-// latest.picks -> [{ tier: "opus", model: glm-5.3 }, { tier: "sonnet", model: glm-5.3-flash }, ...]
+// latest.provider === "zai-coding-plan" (the plan's catalogue on an Anthropic-compatible endpoint)
+// latest.picks -> [{ tier: "opus", model: glm-5.4 }, { tier: "sonnet", model: glm-5.3-flash }, ...]
 
 // Fluent query builder
 const results = await query()

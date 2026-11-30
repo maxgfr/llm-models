@@ -49,7 +49,10 @@ const FAST_TOKENS = new Set([
 /**
  * Tokens that mark a model as something other than a general-purpose chat
  * model a coding agent can drive: experimental or preview drops, vision-only
- * or speech variants, embeddings, distillations, roleplay tunes.
+ * or speech variants, embeddings, distillations, roleplay tunes, and
+ * domain-specialised variants (legal, healthcare, finance, security, search,
+ * translation, image generation…), which share a generation's name but are
+ * tuned, priced and sold separately ("glm-5.3-flashx-legal").
  */
 const EXCLUDED_TOKENS = new Set([
   "exp",
@@ -59,13 +62,33 @@ const EXCLUDED_TOKENS = new Set([
   "character",
   "her",
   "realtime",
+  "live",
   "omni",
   "asr",
   "tts",
+  "audio",
+  "transcribe",
   "embed",
   "embedding",
+  "rerank",
   "distill",
   "livetranslate",
+  "translate",
+  "rp",
+  "novelist",
+  "legal",
+  "healthcare",
+  "fin",
+  "cybersecurity",
+  "security",
+  "safeguard",
+  "guard",
+  "search",
+  "research",
+  "doc",
+  "ocr",
+  "math",
+  "image",
 ]);
 
 function lastSegment(id: string): string {
@@ -116,6 +139,26 @@ export function isEligible(model: UnifiedModel): boolean {
   if (model.capabilities.tool_call !== true) return false;
   if (!model.modalities.output.includes("text")) return false;
   return !tokens(model.id).some((token) => EXCLUDED_TOKENS.has(token));
+}
+
+function familyTokens(model: UnifiedModel): string[] {
+  return (model.family ?? "")
+    .toLowerCase()
+    .split(/[-_.\s]/)
+    .filter((token) => token.length > 0);
+}
+
+/**
+ * Whether a fast candidate's family is the flagship's plus fast tokens only:
+ * "glm-flash" next to "glm" is the generation's fast sibling, "glm-flash-legal"
+ * is a specialised variant that merely reuses the name. Without a family on
+ * either side there is nothing to compare, so the candidate stands.
+ */
+function isPlainFastFamily(candidate: UnifiedModel, flagship: UnifiedModel): boolean {
+  const base = new Set(familyTokens(flagship));
+  const own = familyTokens(candidate);
+  if (base.size === 0 || own.length === 0) return true;
+  return own.every((token) => base.has(token) || FAST_TOKENS.has(token));
 }
 
 function compareVersions(a: number[], b: number[]): number {
@@ -198,7 +241,11 @@ export function pickTiers(pool: UnifiedModel[], filter?: string): LatestPick[] |
   const line = lineage(opus.id);
   const sonnet =
     sorted.find(
-      (model) => isFast(model) && major(model.id) === generation && lineage(model.id) === line,
+      (model) =>
+        isFast(model) &&
+        major(model.id) === generation &&
+        lineage(model.id) === line &&
+        isPlainFastFamily(model, opus),
     ) ?? opus;
 
   return [
@@ -211,7 +258,8 @@ export function pickTiers(pool: UnifiedModel[], filter?: string): LatestPick[] |
 /**
  * Pick the latest models per tier for the endpoint (or provider) a caller
  * talks to. With an endpoint, the first provider on that host whose pool
- * yields a pick wins, so a coding-plan endpoint answers with its own catalogue.
+ * yields a pick wins, in `providersForEndpoint` order (the one `resolveModel`
+ * walks too), so a coding-plan endpoint answers with its own catalogue.
  * Returns null when neither scope is given or nothing is eligible.
  */
 export async function latestModels(options: LatestOptions): Promise<LatestResult | null> {
