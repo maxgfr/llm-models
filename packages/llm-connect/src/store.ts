@@ -22,11 +22,19 @@ import {
   canTest,
   type EndpointPreset,
   endpointProblem,
+  isWebslmDraft,
   type LlmDraft,
   type LlmSettings,
   validateEndpoint,
 } from "./settings.js";
 import type { SettingsStorage, StoredSettings } from "./storage.js";
+import {
+  searchWebslmModels,
+  WEBSLM_PROVIDER_ID,
+  type WebslmCatalogOptions,
+  type WebslmProgress,
+  webslmCatalogProvider,
+} from "./webslm.js";
 
 export type CatalogStatus = "idle" | "loading" | "error" | "ready";
 
@@ -51,6 +59,12 @@ export interface LlmStoreOptions<E extends object = object> {
   /** Draft values before anything is saved. The language defaults to the browser's. */
   defaults?: Partial<Pick<LlmDraft, "providerId" | "model" | "rememberKey" | "language">>;
   fetch?: typeof fetch;
+  /**
+   * Offer webslm, models that run in the page with no server and no key, as the provider
+   * `"webslm"` (listed with the recommended ones): its curated models join the catalog, and
+   * `searchWebslm` adds Hugging Face models. Needs the `webslm` package. Default false.
+   */
+  webslm?: boolean | WebslmCatalogOptions;
 }
 
 export interface LlmSettingsState<E extends object = object> {
@@ -65,6 +79,10 @@ export interface LlmSettingsState<E extends object = object> {
   search: string;
   testing: boolean;
   testResult: ConnectionResult | null;
+  /** webslm: download and load progress of the model while `test()` runs, else null. */
+  loadProgress: WebslmProgress | null;
+  /** webslm: a Hugging Face search (`searchWebslm`) is running. */
+  searchingWebslm: boolean;
 
   // Derived from the above
   /** Catalog entry of the draft's provider. */
@@ -121,7 +139,16 @@ export interface LlmSettingsStore<E extends object = object> {
   setLanguage(language: string): void;
   /** The settings the draft would save. */
   settings(): LlmSettings;
+  /**
+   * Check the draft (see `testConnection`). For webslm, it downloads and loads the model, with
+   * `loadProgress` updated as it goes.
+   */
   test(options?: { signal?: AbortSignal }): Promise<ConnectionResult>;
+  /**
+   * webslm: search Hugging Face for models it runs and add them to its model list (the store
+   * must offer webslm). Resolves to the models found.
+   */
+  searchWebslm(query: string, options?: { signal?: AbortSignal }): Promise<SlimModel[]>;
   /** Validate and store the draft, with the app's own fields. */
   save(extra?: Partial<E>): Promise<SaveResult<E>>;
   /** Forget the saved settings and the draft's key, endpoint and language. */
@@ -137,7 +164,13 @@ export interface LlmSettingsStore<E extends object = object> {
 export function createLlmSettingsStore<E extends object = object>(
   options: LlmStoreOptions<E>,
 ): LlmSettingsStore<E> {
-  const recommendedIds = options.recommended ?? DEFAULT_RECOMMENDED;
+  const webslmOptions: WebslmCatalogOptions | null =
+    options.webslm === true ? {} : options.webslm || null;
+  const baseRecommended = options.recommended ?? DEFAULT_RECOMMENDED;
+  const recommendedIds =
+    webslmOptions && !baseRecommended.includes(WEBSLM_PROVIDER_ID)
+      ? [...baseRecommended, WEBSLM_PROVIDER_ID]
+      : baseRecommended;
   const source = options.catalog ?? options.catalogUrl;
   if (!source) throw new Error("createLlmSettingsStore: `catalog` is required");
   const catalogSource: CatalogSource = source;
@@ -176,6 +209,8 @@ export function createLlmSettingsStore<E extends object = object>(
     | "search"
     | "testing"
     | "testResult"
+    | "loadProgress"
+    | "searchingWebslm"
   >;
 
   function derive(core: Core): LlmSettingsState<E> {
@@ -204,6 +239,8 @@ export function createLlmSettingsStore<E extends object = object>(
     search: "",
     testing: false,
     testResult: null,
+    loadProgress: null,
+    searchingWebslm: false,
   });
   const listeners = new Set<(state: LlmSettingsState<E>) => void>();
   // Whether the user changed the draft since it was last reset
@@ -228,10 +265,16 @@ export function createLlmSettingsStore<E extends object = object>(
   function fetchCatalog(): void {
     if (state.catalogStatus === "loading" || state.catalogStatus === "ready") return;
     set({ catalogStatus: "loading", catalogError: null });
-    const request =
+    const listed =
       typeof catalogSource === "string"
         ? loadCatalog(catalogSource, options.fetch)
         : catalogSource();
+    // webslm joins the catalog when its package loads; the catalog does not wait on a failure
+    const request = webslmOptions
+      ? Promise.all([listed, webslmCatalogProvider(webslmOptions).catch(() => null)]).then(
+          ([catalog, webslm]) => (webslm ? { ...catalog, [webslm.id]: webslm } : catalog),
+        )
+      : listed;
     request.then(
       (catalog) => set({ catalog, catalogStatus: "ready", catalogError: null }),
       (error: unknown) =>
@@ -260,7 +303,8 @@ export function createLlmSettingsStore<E extends object = object>(
   function settings(): LlmSettings {
     const { draft } = state;
     return {
-      apiKey: activeKey(draft),
+      // webslm takes no key: the catalog providers' key slot is not sent along
+      apiKey: isWebslmDraft(draft) ? "" : activeKey(draft),
       model: draft.model,
       ...meta(),
       language: draft.language,
@@ -339,17 +383,44 @@ export function createLlmSettingsStore<E extends object = object>(
     settings,
 
     async test(testOptions = {}) {
-      set({ testing: true, testResult: null });
+      set({ testing: true, testResult: null, loadProgress: null });
       try {
         const result = await testConnection(settings(), {
           mode: options.testMode ?? "models",
           signal: testOptions.signal,
           fetch: options.fetch,
+          onProgress: (loadProgress) => set({ loadProgress }),
         });
-        set({ testing: false, testResult: result });
+        set({ testing: false, testResult: result, loadProgress: null });
         return result;
       } catch (error) {
-        set({ testing: false });
+        set({ testing: false, loadProgress: null });
+        throw error;
+      }
+    },
+
+    async searchWebslm(query, searchOptions = {}) {
+      if (!webslmOptions) throw new Error("createLlmSettingsStore: `webslm` is not enabled");
+      set({ searchingWebslm: true });
+      try {
+        const found = await searchWebslmModels(query, {
+          ...webslmOptions,
+          ...(searchOptions.signal && { signal: searchOptions.signal }),
+        });
+        const provider = state.catalog?.[WEBSLM_PROVIDER_ID];
+        if (state.catalog && provider) {
+          const models = { ...provider.models };
+          for (const model of found) models[model.id] ??= model;
+          set({
+            catalog: { ...state.catalog, [WEBSLM_PROVIDER_ID]: { ...provider, models } },
+            searchingWebslm: false,
+          });
+        } else {
+          set({ searchingWebslm: false });
+        }
+        return found;
+      } catch (error) {
+        set({ searchingWebslm: false });
         throw error;
       }
     },

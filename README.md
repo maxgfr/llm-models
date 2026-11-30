@@ -13,7 +13,7 @@ Two npm packages live here, built on the [models.dev](https://models.dev) and
 | Package | Use it to… | Runs in |
 |---------|------------|---------|
 | [**`llm-models`**](packages/llm-models) | find, compare and price models from the terminal, a script, an AI agent (MCP) or CI; pick the latest model of a provider; build the catalog a web app ships | CLI, Node, browser, GitHub Action |
-| [**`llm-connect`**](packages/llm-connect) | add a "bring your own key" LLM settings dialog to a web app: provider and model picker, Ollama / LM Studio, connection test, saved settings, model ready for the [AI SDK](https://ai-sdk.dev) | Browser (any framework, React adapter) |
+| [**`llm-connect`**](packages/llm-connect) | add a "bring your own key" LLM settings dialog to a web app: provider and model picker, Ollama / LM Studio / `webslm serve`, models that run in the page with [webslm](https://github.com/maxgfr/webslm), connection test, saved settings, model ready for the [AI SDK](https://ai-sdk.dev) | Browser (any framework, React adapter) |
 
 ## How they fit together
 
@@ -92,7 +92,9 @@ if (settings) {
 
 React gets `useLlmStore` from `llm-connect/react`; Svelte reads the store directly (`$store`).
 OpenAI, Anthropic (and compatible APIs), Google, Mistral and every OpenAI-compatible provider
-(DeepSeek, Z.ai, Groq…) are built in, each SDK loaded only when used.
+(DeepSeek, Z.ai, Groq…) are built in, each SDK loaded only when used. With `webslm: true`, the
+store also offers [webslm](https://github.com/maxgfr/webslm): a small model downloaded once and run
+in the page, with no server and no key.
 → [Full documentation](packages/llm-connect/README.md)
 
 ## Repository

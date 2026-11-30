@@ -66,6 +66,9 @@ async function registerBuiltin(name: string): Promise<void> {
     case "openai-compatible":
       (await import("./providers/openai-compatible.js")).register();
       return;
+    case "webslm":
+      (await import("./providers/webslm.js")).register();
+      return;
   }
 }
 

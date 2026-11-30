@@ -1,7 +1,7 @@
 {
   "name": "llm-connect",
   "version": "2.10.0",
-  "description": "Connect a web app to any LLM provider through the AI SDK: provider registry, model creation, connection test, a settings store, image generation (OpenRouter, AI Gateway, fal.ai, OpenAI, Google, xAI, Replicate), text-to-speech (AI Gateway, fal.ai, OpenAI, Google, ElevenLabs), video rendering as durable jobs (OpenRouter, AI Gateway, fal.ai, Google, xAI, Replicate) and speech-to-text (provider models, or NVIDIA Parakeet, Canary and Whisper in the page), with a React adapter",
+  "description": "Connect a web app to any LLM provider through the AI SDK: provider registry, model creation, connection test, models that run in the page with webslm, a settings store, image generation (OpenRouter, AI Gateway, fal.ai, OpenAI, Google, xAI, Replicate), text-to-speech (AI Gateway, fal.ai, OpenAI, Google, ElevenLabs), video rendering as durable jobs (OpenRouter, AI Gateway, fal.ai, Google, xAI, Replicate) and speech-to-text (provider models, or NVIDIA Parakeet, Canary and Whisper in the page), with a React adapter",
   "author": "maxgfr",
   "license": "MIT",
   "type": "module",
@@ -87,7 +87,9 @@
     "text-to-image",
     "text-to-speech",
     "tts",
-    "elevenlabs"
+    "elevenlabs",
+    "webslm",
+    "local-llm"
   ],
   "scripts": {
     "build": "rm -rf build && tsc",
@@ -115,7 +117,8 @@
     "@ai-sdk/elevenlabs": "^3.0.0",
     "react": ">=18",
     "@huggingface/transformers": "^4.0.0",
-    "onnxruntime-web": ">=1.22.0"
+    "onnxruntime-web": ">=1.22.0",
+    "webslm": ">=0.1.0 <1.0.0"
   },
   "peerDependenciesMeta": {
     "ai": {
@@ -159,6 +162,9 @@
     },
     "@ai-sdk/elevenlabs": {
       "optional": true
+    },
+    "webslm": {
+      "optional": true
     }
   },
   "devDependencies": {
@@ -182,6 +188,7 @@
     "onnxruntime-web": "1.31.0-dev.20260914-8d85527a0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "webslm": ">=0.1.0 <1.0.0",
     "zod": "^4.4.3"
   }
 }

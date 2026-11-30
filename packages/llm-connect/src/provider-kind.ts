@@ -3,11 +3,18 @@ import type { LlmSettings } from "./settings.js";
 
 /**
  * The protocol a model is called with, which decides what a request may carry: Anthropic Messages,
- * OpenAI Responses (the official URL only), Gemini, Mistral, or OpenAI Chat Completions
- * (`openai-compatible`: a custom endpoint, the generic SDK, or the OpenAI SDK on another URL).
+ * OpenAI Responses (the official URL only), Gemini, Mistral, OpenAI Chat Completions
+ * (`openai-compatible`: a custom endpoint, the generic SDK, or the OpenAI SDK on another URL), or
+ * none at all (`webslm`: the model runs in the page).
  * Another name is a provider the app registered itself, about which nothing is assumed.
  */
-export type ProviderKind = "anthropic" | "openai" | "google" | "mistral" | "openai-compatible";
+export type ProviderKind =
+  | "anthropic"
+  | "openai"
+  | "google"
+  | "mistral"
+  | "openai-compatible"
+  | "webslm";
 
 /** Base URLs of the providers that have one; `openai-compatible` always names its own. */
 export const DEFAULT_BASE_URLS: Readonly<Partial<Record<ProviderKind, string>>> = {

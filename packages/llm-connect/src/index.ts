@@ -2,6 +2,7 @@
 // No UI framework here (see llm-connect/react), and no SDK imported eagerly:
 // each one loads on demand (loadModel) or through llm-connect/providers/*.
 // Speech to text: `transcribe` with the provider's model, or llm-connect/whisper in the page.
+// webslm runs a model in the page, with no server and no key (providers/webslm, imported on use).
 
 export type { InputModality, SlimCatalog, SlimModel, SlimProvider } from "llm-models/catalog";
 export {
@@ -144,6 +145,7 @@ export {
   endpointProblem,
   isConfigured,
   isLoopbackHost,
+  isWebslmDraft,
   type LlmDraft,
   type LlmSettings,
   validateEndpoint,
@@ -195,3 +197,17 @@ export {
   vaultStorage,
 } from "./vault-storage.js";
 export { WEB_SEARCH_TOOL, type WebSearchOptions, webSearchTools } from "./web-search.js";
+export {
+  isWebslm,
+  isWebslmModel,
+  type SearchWebslmOptions,
+  searchWebslmModels,
+  WEBSLM_NPM,
+  WEBSLM_PROVIDER_ID,
+  WEBSLM_PROVIDER_NAME,
+  type WebslmCatalogOptions,
+  type WebslmLoadable,
+  type WebslmModule,
+  type WebslmProgress,
+  webslmCatalogProvider,
+} from "./webslm.js";

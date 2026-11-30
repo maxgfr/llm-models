@@ -115,13 +115,15 @@ From `packages/llm-models`:
 
 ## llm-connect (`packages/llm-connect`)
 Bring-your-own-key LLM settings for web apps, on top of the AI SDK (`ai` v7, `@ai-sdk/*` v4,
-`@ai-sdk/openai-compatible` v3, all optional peers) and `llm-models/catalog`.
+`@ai-sdk/openai-compatible` v3, `webslm` >=0.1 <1, all optional peers) and `llm-models/catalog`.
 - `src/registry.ts` - provider registry (`registerProvider`, `fromSDK`, npm aliases → short names)
 - `src/model.ts` - `createModel` (sync, registered providers) / `loadModel` (imports a built-in provider on demand)
 - `src/providers/*.ts` - one module per built-in SDK (`factory`, `register()`), plus `all.ts`; entry `llm-connect/providers/*`
 - `src/connection.ts` - `testConnection` (`models` by default, free; `generate`; `auto`: models, then a generation only when there is no list), `listEndpointModels`; never throws on a failed connection
 - `src/settings.ts` - `LlmSettings`, `LlmDraft`, `isConfigured` (custom endpoint needs a model), `canSave`, `endpointProblem` / `validateEndpoint` (https, or http on loopback only), `ENDPOINT_PRESETS`
-- `src/provider-kind.ts` - which wire protocol a provider speaks (Anthropic, OpenAI Responses, Gemini, OpenAI-compatible)
+- `src/provider-kind.ts` - which wire protocol a provider speaks (Anthropic, OpenAI Responses, Gemini, OpenAI-compatible, or none for `webslm`)
+- `src/webslm.ts` - webslm, models run in the page: `isWebslm` (settings with `providerNpm: "webslm"`), `webslmCatalogProvider` (webslm's curated list as a `SlimProvider`), `searchWebslmModels` (its Hugging Face search, supported and ungated only), `isWebslmModel`; `webslm/ai-sdk` imported on use only
+- `src/providers/webslm.ts` - entry `llm-connect/providers/webslm`: webslm's AI SDK provider (`register(options?)` takes its `loadOptions`/`engine`); not part of `providers/all`
 - `src/effort.ts` - reasoning-effort levels per model from the makers' docs (Claude 4.7+/5 `low`..`max` incl. `xhigh`, OpenAI `reasoning.effort`, Gemini levels or budgets); none for undocumented models
 - `src/capabilities.ts` - capability resolution: pinned Claude table, then the catalog entry, then user overrides; cautious defaults
 - `src/call.ts` - `callOptions` (provider options to spread into `streamText`/`generateText`: adaptive thinking + summarized display, Responses `store: false` + encrypted reasoning, Gemini thought summaries), `callProblem` (checks before any call), `stopReasonOf`, `refusalOf`
@@ -157,6 +159,10 @@ Conventions:
 - npm must never reinstall the workspace (`NPM_CONFIG_WORKSPACES_UPDATE=false` in `publish.yml`):
   it rejects the `workspace:` protocol and the bun-installed tree
 - Tests: `bun test` in the package; React hooks under happy-dom (`react.test.ts`), IndexedDB from `fake-indexeddb`, Cache Storage from `__tests__/fake-cache-storage.ts`
+- `webslm-package.test.ts` runs against the real `webslm` package (skipped when it is not installed);
+  its model test needs `WEBSLM_CHECKPOINT`, a folder holding HuggingFaceTB/SmolLM2-135M-Instruct. To try
+  an unpublished webslm build: `pnpm pack` in webslm's `packages/webslm`, then unpack the tarball into
+  `packages/llm-connect/node_modules/webslm` (`tar -xzf webslm-*.tgz -C node_modules/webslm --strip-components=1`)
 
 ## Release recovery
 If `publish.yml` fails after semantic-release pushed the release commit and tag (for instance GitHub

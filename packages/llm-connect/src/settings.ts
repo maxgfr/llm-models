@@ -1,4 +1,9 @@
-/** What an app saves to call a model: a catalog provider, or a custom OpenAI-compatible endpoint. */
+import { isWebslm, WEBSLM_PROVIDER_ID } from "./webslm.js";
+
+/**
+ * What an app saves to call a model: a catalog provider, a custom OpenAI-compatible endpoint, or
+ * webslm in the page (`providerNpm: "webslm"`, the model a Hugging Face repository id, no key).
+ */
 export interface LlmSettings {
   apiKey: string;
   /** Model id of the catalog provider. */
@@ -20,10 +25,11 @@ export interface LlmSettings {
 
 /**
  * Whether settings can call a model: a custom endpoint with a model name (local
- * servers need no key), or a provider key.
+ * servers need no key), webslm with a model (no key either), or a provider key.
  */
 export function isConfigured(settings: Partial<LlmSettings> | null | undefined): boolean {
   if (settings?.customEndpoint?.trim()) return !!settings.customModel?.trim();
+  if (isWebslm(settings)) return !!settings?.model?.trim();
   return !!settings?.apiKey?.trim();
 }
 
@@ -50,15 +56,25 @@ export function activeKey(draft: LlmDraft): string {
   return draft.custom ? draft.customApiKey : draft.apiKey;
 }
 
+/** Whether the draft runs webslm in the page, which needs no key. */
+export function isWebslmDraft(draft: LlmDraft): boolean {
+  return !draft.custom && draft.providerId === WEBSLM_PROVIDER_ID;
+}
+
 /** Whether the draft holds enough to be saved. */
 export function canSave(draft: LlmDraft): boolean {
+  if (isWebslmDraft(draft)) return !!draft.model.trim();
   return draft.custom
     ? !!draft.customEndpoint.trim() && !!draft.customModel.trim()
     : !!draft.apiKey.trim() && !!draft.model;
 }
 
-/** Whether a connection test makes sense: an endpoint, or a provider key. */
+/**
+ * Whether a connection test makes sense: an endpoint, a provider key, or a webslm model (its
+ * test downloads and loads the model).
+ */
 export function canTest(draft: LlmDraft): boolean {
+  if (isWebslmDraft(draft)) return !!draft.model.trim();
   return draft.custom ? !!draft.customEndpoint.trim() : !!draft.apiKey.trim();
 }
 
@@ -114,7 +130,10 @@ export interface EndpointPreset {
   model?: string;
 }
 
-/** Local OpenAI-compatible servers, at their default port. */
+/**
+ * Local OpenAI-compatible servers, at their default port. `webslm` is `webslm serve` (the
+ * webslm CLI); to run webslm in the page instead, with no server, pick the `webslm` provider.
+ */
 export const ENDPOINT_PRESETS = {
   ollama: {
     id: "ollama",
@@ -132,5 +151,11 @@ export const ENDPOINT_PRESETS = {
     id: "jan",
     name: "Jan",
     endpoint: "http://localhost:1337/v1",
+  },
+  webslm: {
+    id: "webslm",
+    name: "webslm serve",
+    endpoint: "http://127.0.0.1:8080/v1",
+    model: "HuggingFaceTB/SmolLM2-360M-Instruct",
   },
 } as const satisfies Record<string, EndpointPreset>;

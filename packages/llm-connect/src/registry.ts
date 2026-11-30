@@ -120,6 +120,7 @@ const NPM_HINT: Record<string, string> = {
   google: "google",
   mistral: "mistral",
   "openai-compatible": "openai-compatible",
+  webslm: "webslm",
 };
 
 /** A registered provider, or an error that says how to register it. */

@@ -2,6 +2,7 @@ import { describeError, maskedErrorStatus, scrubSecret } from "./errors.js";
 import { loadModel } from "./model.js";
 import { anthropicBaseUrl, isAnthropicHost } from "./provider-kind.js";
 import { endpointProblem, type LlmSettings } from "./settings.js";
+import { isWebslm, isWebslmModel, type WebslmProgress } from "./webslm.js";
 
 /**
  * Why a connection failed: the key was refused, the browser blocked the call,
@@ -46,6 +47,8 @@ export interface TestConnectionOptions {
   timeoutMs?: number;
   /** The fetch every request of the test goes through, the listing and the generation. */
   fetch?: typeof fetch;
+  /** webslm only: progress of the model's download (once, into the browser's cache) and load. */
+  onProgress?: (progress: WebslmProgress) => void;
 }
 
 export interface ListModelsOptions {
@@ -221,6 +224,51 @@ async function generate(
   }
 }
 
+/** A failed webslm load as a connection verdict, from webslm's error codes. */
+function webslmFailure(error: unknown): ConnectionResult {
+  const message = error instanceof Error ? error.message : String(error);
+  switch ((error as { code?: unknown } | null)?.code) {
+    case "UNAUTHORIZED":
+      // A gated or private repository: llm-connect sends no Hugging Face token
+      return { ok: false, reason: "auth", status: 401, message };
+    case "NOT_FOUND":
+      return { ok: false, reason: "http", status: 404, message };
+    case "NETWORK":
+      return { ok: false, reason: "cors", message };
+    default:
+      if (isAbort(error, "TimeoutError") || isAbort(error, "AbortError"))
+        return { ok: false, reason: "timeout" };
+      return { ok: false, reason: "config", message };
+  }
+}
+
+/**
+ * webslm: download the model (once, into the browser's cache) and load it, reporting progress.
+ * Nothing is listed: the model is the test. `generate` then runs a short generation too.
+ */
+async function testWebslm(
+  settings: LlmSettings,
+  options: TestConnectionOptions,
+): Promise<ConnectionResult> {
+  const id = settings.model?.trim();
+  if (!id) return { ok: false, reason: "config", message: "No model chosen" };
+  const signal = timeoutSignal(options.signal, options.timeoutMs);
+  try {
+    const model = await loadModel(settings);
+    if (!isWebslmModel(model))
+      return { ok: false, reason: "config", message: "The webslm provider cannot load models" };
+    await model.load({
+      ...(options.onProgress && { onProgress: options.onProgress }),
+      ...(signal && { signal }),
+    });
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    return webslmFailure(error);
+  }
+  if (options.mode === "generate") return generate(settings, options);
+  return { ok: true, modelCount: 1, models: [id] };
+}
+
 /** Statuses that say the server has no model list, rather than refusing the key. */
 const NO_LIST_STATUSES = new Set([404, 405, 501]);
 
@@ -267,11 +315,14 @@ async function listModels(
  *
  * Free by default: it lists the models and never runs a generation unless
  * `mode` is `generate`, or `auto` and the server has no model list to give.
+ * webslm settings download and load the model instead (`onProgress` follows it),
+ * with no timeout unless `timeoutMs` sets one.
  */
 export async function testConnection(
   settings: LlmSettings,
   options: TestConnectionOptions = {},
 ): Promise<ConnectionResult> {
+  if (isWebslm(settings)) return testWebslm(settings, options);
   if (settings.customEndpoint) {
     const problem = endpointProblem(settings.customEndpoint);
     if (problem === "insecure-endpoint")
