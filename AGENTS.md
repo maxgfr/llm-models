@@ -78,8 +78,12 @@ From `packages/llm-models`:
   - `clients/speech.ts` - speech lists: AI Gateway (no music/sound effects), fal.ai text-to-speech, ElevenLabs models + voices (key, `xi-api-key` header)
   - `schemas/image.ts`, `schemas/speech.ts` - Zod schemas of those lists
   - `functions/normalize.ts` - Cross-source normalization + merge into UnifiedModel (exact, then loose 1:1 ids)
-  - `functions/resolve.ts` - resolveModel (endpoint/provider-scoped lookup); findModel (lookup for info/compare/cost)
-  - `functions/latest.ts` - latestModels/pickTiers: newest flagship + fast model per tier for an endpoint
+  - `functions/resolve.ts` - resolveModel (endpoint/provider-scoped lookup); findModel (lookup for info/compare/cost);
+    providersForEndpoint (host + path ranking; on a tie, a plan sibling such as `zai-coding-plan` goes before
+    `zai` when the endpoint path has an `anthropic` or `coding` segment — shared by `resolve` and `latest`)
+  - `functions/latest.ts` - latestModels/pickTiers: newest flagship + fast model per tier for an endpoint;
+    `EXCLUDED_TOKENS` keeps specialised variants (`-legal`, `-healthcare`, `-search`…) out of every tier, and a fast
+    pick's family may only add fast tokens to the flagship's
   - `functions/fields.ts` - readField/formatFields: dotted-path `--field` extraction
   - `functions/search.ts` - filterModels, sortModels, findModels
   - `functions/compare.ts` - compareModels (side-by-side)

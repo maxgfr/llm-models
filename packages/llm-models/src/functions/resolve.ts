@@ -210,6 +210,32 @@ function providersNamedByHost(host: string, data: ModelsDevResponse): string[] {
 }
 
 /**
+ * Suffixes models.dev gives a subscription plan's catalogue, listed next to
+ * the vendor's pay-as-you-go one: "zai" / "zai-coding-plan",
+ * "minimax-cn" / "minimax-cn-coding-plan", "xiaomi" / "xiaomi-token-plan-sgp",
+ * "stepfun" / "stepfun-step-plan".
+ */
+const PLAN_SUFFIX = /-(?:coding|code|token|step)-plan(?:-[a-z0-9]+)*$/;
+
+/** The provider id a plan catalogue is the sibling of ("zai" for "zai-coding-plan"), or null. */
+function planBase(id: string): string | null {
+  const match = PLAN_SUFFIX.exec(id);
+  return match ? id.slice(0, match.index) : null;
+}
+
+/** An endpoint path made for coding tools: an "anthropic" or "coding" segment. */
+function servesCodingTools(path: string[]): boolean {
+  return path.some((segment) => {
+    const lower = segment.toLowerCase();
+    return lower === "anthropic" || lower === "coding";
+  });
+}
+
+function compareIds(a: string, b: string): number {
+  return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+/**
  * models.dev provider ids that serve `endpoint`, best first. Providers whose
  * documented `api` URL lives on the same host come first, those whose api path
  * shares a longer prefix with the endpoint path ranking higher so a coding-plan
@@ -217,6 +243,14 @@ function providersNamedByHost(host: string, data: ModelsDevResponse): string[] {
  * counts with its known default base URL (`DEFAULT_BASE_URLS`). Providers with neither but
  * whose id names the host (api.anthropic.com -> "anthropic") follow, so the
  * vendor's own endpoint never falls through to a reseller.
+ *
+ * When the path decides nothing between a vendor and its plan sibling
+ * ("zai" / "zai-coding-plan" for https://api.z.ai/api/anthropic) and the
+ * endpoint path has an "anthropic" or "coding" segment, the plan goes first.
+ * Those endpoints exist for coding tools (Claude Code and the like) and plan
+ * subscribers are their main users. A plan key can only call the plan's
+ * models: a pay-as-you-go pick fails on it with a 429, while a plan pick is
+ * still a model the endpoint serves. Every other tie keeps the shorter id first.
  */
 export function providersForEndpoint(endpoint: string, data: ModelsDevResponse): string[] {
   const url = parseUrl(endpoint);
@@ -235,8 +269,25 @@ export function providersForEndpoint(endpoint: string, data: ModelsDevResponse):
     scored.push({ id, shared: sharedPrefixLength(wantedPath, pathSegments(providerUrl.pathname)) });
   }
 
+  // A plan sibling sorts as its vendor's id, just ahead of it, when both tie on the path.
+  const sharedById = new Map(scored.map((entry) => [entry.id, entry.shared]));
+  const planFirst = servesCodingTools(wantedPath);
+  const sortKey = (entry: { id: string; shared: number }): string => {
+    if (!planFirst) return entry.id;
+    const base = planBase(entry.id);
+    return base !== null && sharedById.get(base) === entry.shared ? base : entry.id;
+  };
+
   const byApi = scored
-    .sort((a, b) => b.shared - a.shared || a.id.length - b.id.length || (a.id < b.id ? -1 : 1))
+    .map((entry) => ({ ...entry, key: sortKey(entry) }))
+    .sort((a, b) => {
+      if (a.shared !== b.shared) return b.shared - a.shared;
+      if (a.key !== b.key) return compareIds(a.key, b.key);
+      const aPlan = a.key !== a.id;
+      const bPlan = b.key !== b.id;
+      if (aPlan !== bPlan) return aPlan ? -1 : 1;
+      return compareIds(a.id, b.id);
+    })
     .map((entry) => entry.id);
   const seen = new Set(byApi);
   const byName = providersNamedByHost(host, data).filter((id) => !seen.has(id));

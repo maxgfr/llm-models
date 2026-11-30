@@ -167,6 +167,69 @@ describe("pickTiers", () => {
     }
   });
 
+  it("never picks a domain-specialised variant as a tier", () => {
+    const pool = [
+      model("zai/glm-5.3", "zai", { date: "2026-08-14", family: "glm" }),
+      model("zai/glm-5.3-flash", "zai", { date: "2026-08-26", family: "glm-flash" }),
+      model("zai/glm-5.3-flashx", "zai", { date: "2026-09-18", family: "glm-flash" }),
+      model("zai/glm-5.3-flashx-legal", "zai", { date: "2026-11-02", family: "glm-flash-legal" }),
+    ];
+    expect(ids(pickTiers(pool))).toEqual({
+      opus: "zai/glm-5.3",
+      sonnet: "zai/glm-5.3-flashx",
+      haiku: "zai/glm-5.3-flashx",
+    });
+  });
+
+  it("excludes domain-specialised variants on whole tokens", () => {
+    for (const id of [
+      "zai/glm-5.3-flashx-legal",
+      "openai/gpt-6.2-sol-healthcare",
+      "inclusionai/ling-3.0-flash-fin",
+      "x/qwen3.8-27b-cybersecurity",
+      "zro/dolly2-security",
+      "openai/gpt-oss-safeguard-120b",
+      "relace/relace-search",
+      "alibaba/qwen-deep-research",
+      "cohere/command-a-translate-08-2025",
+      "openai/gpt-audio-mini",
+      "openai/gpt-4o-mini-transcribe",
+      "google/gemini-3.8-live",
+      "google/gemini-3-pro-image",
+      "alibaba/qwen-doc-turbo",
+      "x/gemma-4-31b-it-novelist",
+      "x/Gemma-4-31B-Isometry-RP",
+    ]) {
+      expect(isEligible(model(id, "x"))).toBe(false);
+    }
+    // General models whose ids merely contain those letters stay in
+    for (const id of [
+      "qwen/qwen3-coder-next",
+      "x/legalese-2",
+      "x/finch-1",
+      "x/imagine-3",
+      "x/searchlight-1",
+      "x/delivery-1",
+    ]) {
+      expect(isEligible(model(id, "x"))).toBe(true);
+    }
+  });
+
+  it("skips a fast candidate whose family adds more than fast tokens to the flagship's", () => {
+    const pool = [
+      model("x/glm-5.3", "x", { date: "2026-08-14", family: "glm" }),
+      model("x/glm-5.3-flash", "x", { date: "2026-08-26", family: "glm-flash" }),
+      model("x/glm-5.3-flash-pharma", "x", { date: "2026-10-01", family: "glm-flash-pharma" }),
+    ];
+    expect(ids(pickTiers(pool)).sonnet).toBe("x/glm-5.3-flash");
+    // Without a family on either side there is nothing to compare
+    const unlabelled = [
+      model("x/glm-5.3", "x", { date: "2026-08-14" }),
+      model("x/glm-5.3-flash-pharma", "x", { date: "2026-10-01", family: "glm-flash-pharma" }),
+    ];
+    expect(ids(pickTiers(unlabelled)).sonnet).toBe("x/glm-5.3-flash-pharma");
+  });
+
   it("maps Claude tiers literally when a filter narrows the pool to the claude family", () => {
     const openrouter = [
       model("openrouter/anthropic/claude-fable-5.1", "openrouter", {

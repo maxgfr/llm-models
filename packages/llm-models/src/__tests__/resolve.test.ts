@@ -121,6 +121,49 @@ const modelsDev = {
     api: "https://api.z.ai/api/coding/paas/v4",
     models: {},
   },
+  zhipuai: {
+    id: "zhipuai",
+    name: "Zhipu AI",
+    api: "https://open.bigmodel.cn/api/paas/v4",
+    models: {},
+  },
+  "zhipuai-coding-plan": {
+    id: "zhipuai-coding-plan",
+    name: "Zhipu AI Coding Plan",
+    api: "https://open.bigmodel.cn/api/coding/paas/v4",
+    models: {},
+  },
+  minimax: {
+    id: "minimax",
+    name: "MiniMax",
+    api: "https://api.minimax.io/anthropic/v1",
+    models: {},
+  },
+  "minimax-coding-plan": {
+    id: "minimax-coding-plan",
+    name: "MiniMax Coding Plan",
+    api: "https://api.minimax.io/anthropic/v1",
+    models: {},
+  },
+  "minimax-cn": {
+    id: "minimax-cn",
+    name: "MiniMax (China)",
+    api: "https://api.minimax.cn/anthropic/v1",
+    models: {},
+  },
+  "minimax-cn-coding-plan": {
+    id: "minimax-cn-coding-plan",
+    name: "MiniMax Coding Plan (China)",
+    api: "https://api.minimax.cn/anthropic/v1",
+    models: {},
+  },
+  stepfun: { id: "stepfun", name: "StepFun", api: "https://api.stepfun.com/v1", models: {} },
+  "stepfun-step-plan": {
+    id: "stepfun-step-plan",
+    name: "StepFun Step Plan",
+    api: "https://api.stepfun.com/step_plan/v1",
+    models: {},
+  },
   deepseek: { id: "deepseek", name: "DeepSeek", api: "https://api.deepseek.com", models: {} },
   openai: { id: "openai", name: "OpenAI", api: "https://api.openai.com/v1", models: {} },
   nopeapi: { id: "nopeapi", name: "No API", models: {} },
@@ -149,9 +192,80 @@ describe("providersForEndpoint", () => {
   });
 
   it("falls back to id length when no path segment overlaps", () => {
-    expect(providersForEndpoint("https://api.z.ai/anthropic", modelsDev)).toEqual([
+    expect(providersForEndpoint("https://api.z.ai/v1", modelsDev)).toEqual([
       "zai",
       "zai-coding-plan",
+    ]);
+  });
+
+  it("puts the plan sibling first on a tie when the endpoint is an Anthropic-compatible one", () => {
+    expect(providersForEndpoint("https://api.z.ai/anthropic", modelsDev)).toEqual([
+      "zai-coding-plan",
+      "zai",
+    ]);
+    expect(providersForEndpoint("https://api.z.ai/api/anthropic", modelsDev)).toEqual([
+      "zai-coding-plan",
+      "zai",
+    ]);
+    expect(providersForEndpoint("https://open.bigmodel.cn/api/anthropic", modelsDev)).toEqual([
+      "zhipuai-coding-plan",
+      "zhipuai",
+    ]);
+    // Both MiniMax catalogues document the very same api URL
+    expect(providersForEndpoint("https://api.minimax.io/anthropic", modelsDev)).toEqual([
+      "minimax-coding-plan",
+      "minimax",
+    ]);
+    expect(providersForEndpoint("https://api.minimax.cn/anthropic", modelsDev)).toEqual([
+      "minimax-cn-coding-plan",
+      "minimax-cn",
+      "minimax",
+    ]);
+  });
+
+  it("keeps the vendor first on a tie when the endpoint is not made for coding tools", () => {
+    expect(providersForEndpoint("https://api.minimax.io/v1", modelsDev)).toEqual([
+      "minimax",
+      "minimax-coding-plan",
+    ]);
+    expect(providersForEndpoint("https://open.bigmodel.cn/api/v4", modelsDev)).toEqual([
+      "zhipuai",
+      "zhipuai-coding-plan",
+    ]);
+    expect(providersForEndpoint("https://api.stepfun.com/v1", modelsDev)).toEqual([
+      "stepfun",
+      "stepfun-step-plan",
+    ]);
+  });
+
+  it("never lets the plan tie-break outrank a longer path overlap", () => {
+    expect(providersForEndpoint("https://api.z.ai/api/paas/v4/anthropic", modelsDev)).toEqual([
+      "zai",
+      "zai-coding-plan",
+    ]);
+  });
+
+  it("pairs plan siblings by id suffix only", () => {
+    const lookalike = {
+      zai: { id: "zai", name: "Z.AI", api: "https://api.z.ai/api/paas/v4", models: {} },
+      "zai-coding": { id: "zai-coding", name: "Other", api: "https://api.z.ai/api/x", models: {} },
+    } as unknown as ModelsDevResponse;
+    expect(providersForEndpoint("https://api.z.ai/anthropic", lookalike)).toEqual([
+      "zai",
+      "zai-coding",
+    ]);
+    const regional = {
+      acme: { id: "acme", name: "Acme", api: "https://api.acme.ai/v1", models: {} },
+      "acme-token-plan-sgp": {
+        id: "acme-token-plan-sgp",
+        name: "Acme Token Plan",
+        api: "https://api.acme.ai/plan/v1",
+        models: {},
+      },
+    } as unknown as ModelsDevResponse;
+    expect(providersForEndpoint("https://api.acme.ai/anthropic", regional)).toEqual([
+      "acme-token-plan-sgp",
+      "acme",
     ]);
   });
 
