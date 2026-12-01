@@ -1,8 +1,9 @@
 # llm-connect
 
 Let the users of a web app bring their own LLM: pick a provider and a model from a catalog, paste
-a key (or point at Ollama / LM Studio), test the connection, save, then call the model through the
-[AI SDK](https://ai-sdk.dev) straight from the browser.
+a key (or point at Ollama / LM Studio, or run a small model in the page with webslm), test the
+connection, save, then call the model through the [AI SDK](https://ai-sdk.dev) straight from the
+browser.
 
 - **Framework-free core**: provider registry, `createModel` / `loadModel`, `testConnection`, and
   a settings store you can drive from any UI. `llm-connect/react` binds it to React; Svelte reads it
@@ -10,6 +11,9 @@ a key (or point at Ollama / LM Studio), test the connection, save, then call the
 - **Five providers built in**: OpenAI, Anthropic (and Anthropic-compatible APIs), Google, Mistral,
   and every provider of the generic `@ai-sdk/openai-compatible` SDK (DeepSeek, Z.ai, Groq…).
   Each SDK loads only when used.
+- **Models in the page, no key**: [webslm](https://github.com/maxgfr/webslm) as a provider: a
+  small model (SmolLM2, Qwen3, LFM2…) downloaded once from Hugging Face into the browser's cache,
+  then run on WebGPU or WebAssembly. Its connection test is the download, with progress.
 - **The catalog comes from [llm-models](https://github.com/maxgfr/llm-models/tree/main/packages/llm-models)**, built live in the browser
   (`liveCatalog`) with a static `models.json` as fallback, and a recommended model per provider.
 - **The key never sits in clear text**: `secureStorage` encrypts it with AES-GCM under a
@@ -42,7 +46,8 @@ For images, speech or video, add the SDKs of the providers you call (see [Images
 [Speech](#speech) and [Video](#video)).
 
 `ai` (v7), the `@ai-sdk/*` packages (v4) and `@ai-sdk/openai-compatible` (v3) are optional peers:
-install the ones your users can pick.
+install the ones your users can pick. Add `webslm` to offer [models that run in the
+page](#models-in-the-page-webslm).
 `react` (18+) is only needed for `llm-connect/react`.
 
 The store builds the catalog in the browser when settings open (see
@@ -68,7 +73,7 @@ const { text } = await generateText({ model, prompt: "Hello" });
 |-------|-|
 | `apiKey`, `model` | The key and the catalog model id |
 | `providerId`, `providerName`, `providerNpm`, `providerApi` | The catalog provider: its SDK package and base URL |
-| `customEndpoint`, `customModel` | An OpenAI-compatible server (Ollama, LM Studio, vLLM…); wins over the provider |
+| `customEndpoint`, `customModel` | An OpenAI-compatible server (Ollama, LM Studio, `webslm serve`, vLLM…); wins over the provider |
 | `headers` | Extra request headers |
 | `language` | Code of the language answers are written in (`"fr"`) |
 
@@ -115,6 +120,67 @@ What the built-in providers take care of:
 
 `guardedFetch(kind, { fetch, strictHeaders })` is exported for providers you register yourself:
 pass it as their `fetch`.
+
+## Models in the page: webslm
+
+[webslm](https://github.com/maxgfr/webslm) runs small language models in the browser, straight from
+their Hugging Face checkpoints: no server, no key, nothing sent to a provider. llm-connect offers it
+as the provider `webslm` ("webslm (in this browser)"), next to the catalog's.
+
+```bash
+npm install llm-connect llm-models ai webslm
+```
+
+```ts
+const store = createLlmSettingsStore({
+  catalog: liveCatalog({ fallbackUrl: "/models.json" }),
+  storage: secureStorage({ prefsKey: "my-app-ai", dbName: "my-app-secrets" }),
+  webslm: true, // the provider "webslm", listed after the recommended ones
+});
+
+store.selectProvider("webslm"); // webslm's recommended model (SmolLM2 360M)
+await store.searchWebslm("qwen"); // add Hugging Face models webslm runs to the list
+await store.test(); // downloads and loads the model: state.loadProgress follows it
+await store.save(); // no key needed
+```
+
+- **Models**: webslm's curated list (`CURATED_MODELS`: name, download size, `reasoning` for the
+  models that think first), then whatever `searchWebslm(query)` finds on Hugging Face: supported
+  architectures with safetensors weights, up to 2B parameters, not gated (`state.searchingWebslm`
+  while it runs). The model id is the Hugging Face repository id.
+- **Settings**: `{ providerId: "webslm", providerNpm: "webslm", model: "<repo id>", apiKey: "" }`.
+  `isConfigured`, `canSave` and `canTest` need a model and no key; the key typed for another
+  provider is not saved with it.
+- **Test**: `testConnection` downloads the model (once: later loads read the browser's cache, even
+  offline) and loads it, calling `onProgress` with webslm's progress (`phase`: `resolve`,
+  `download`, `load`, `ready`; `overallLoadedBytes` / `overallTotalBytes`). The store exposes it as
+  `state.loadProgress` while `test()` runs. No timeout unless `timeoutMs` sets one. A gated
+  repository fails with `auth`, a missing one with `http` 404, no network with `cors`, an
+  unsupported checkpoint with `config` and webslm's message. `mode: "generate"` runs a short
+  generation as well.
+- **Call**: `loadModel(settings)` imports `llm-connect/providers/webslm` (and `webslm`) on first use
+  and returns webslm's AI SDK model. Every model for one repository shares the weights loaded in
+  the page; generations run one after the other. Streaming, stop sequences, `maxOutputTokens`,
+  temperature, top-p, top-k, penalties, seed, abort signals and reasoning parts work as with any
+  provider; the reasoning effort sets a thinking budget. JSON output (`Output.object`, a
+  `responseFormat` with a schema) is constrained to its schema by webslm's grammar, token by
+  token. Tools are called only when `toolChoice` forces a single one; otherwise they are
+  `unsupported` (a warning), so the capabilities say `tools: false`. `isWebslmModel(model)` tells it apart, and
+  `model.load({ onProgress })` loads it ahead of the first call.
+- **Load options**: `register({ loadOptions: { device: "cpu", quant: "q4" } })` from
+  `llm-connect/providers/webslm` before the first call (see webslm's `loadModel` options).
+- **Page setup**: webslm downloads from Hugging Face, so a CSP needs `https://huggingface.co
+  https://*.hf.co` in `connect-src`, plus `'wasm-unsafe-eval'` in `script-src`. Its fastest CPU build needs a
+  cross-origin isolated page (COOP/COEP headers); without it webslm picks a slower one.
+
+`webslmCatalogProvider()` and `searchWebslmModels(query)` give the same lists without the store.
+
+### `webslm serve`
+
+The webslm command-line tool also serves models as an OpenAI-compatible endpoint, like LM Studio:
+`webslm serve HuggingFaceTB/SmolLM2-360M-Instruct --cors` listens on `http://127.0.0.1:8080/v1`.
+`ENDPOINT_PRESETS.webslm` fills that endpoint and model in a custom endpoint; `--cors` lets the
+page call it, and `--api-key` sets the key the dialog then sends.
 
 ## Call options
 
@@ -265,6 +331,9 @@ A test is free unless you ask for a generation:
 
 A custom endpoint in plain http to another machine is not called at all (`insecure`).
 
+webslm settings are tested by downloading and loading the model, with progress (see
+[Models in the page](#models-in-the-page-webslm)).
+
 `cors` means the request failed without a readable answer: offline, a CORS refusal, or a key
 refused by a server that sends its errors without CORS headers. Show it as "key refused or
 network". `fetch` is used for every request of the test, the listing and the generation, and a
@@ -313,15 +382,18 @@ Options:
 | `recommended` | `DEFAULT_RECOMMENDED` | Provider ids listed first: OpenAI, Anthropic, Google, Mistral |
 | `testMode` | `"models"` | The `testConnection` mode of `test()`: `models` (free), `auto` (model list, a generation only when there is none) or `generate` |
 | `defaults` | | `providerId`, `model`, `rememberKey` (false), `language` (the browser's) |
+| `webslm` | `false` | Offer webslm, models that run in the page (`true`, or `{ webslm }`: how to import it) |
 
 State (`store.getState()`): `catalog`, `catalogStatus` (`idle | loading | error | ready`),
-`catalogError`, `saved`, `draft`, `search`, `testing`, `testResult`, and derived `provider`,
+`catalogError`, `saved`, `draft`, `search`, `testing`, `testResult`, `loadProgress` (webslm's
+download while testing), `searchingWebslm`, and derived `provider`,
 `providers` (`recommended` / `others`), `isRecommendedProvider`, `models` (filtered by `search`),
 `recommendedModel`, `apiKey` (active slot), `canSave`, `canTest`.
 
 Actions: `load`, `reset(settings)` (for settings the app already holds), `open`, `retryCatalog`, `selectProvider`, `selectModel`, `setApiKey`, `setSearch`,
-`toggleCustom`, `applyPreset(ENDPOINT_PRESETS.ollama)` (also `lmstudio` and `jan`), `setEndpoint`, `setCustomModel`,
-`setRememberKey`, `setLanguage`, `settings`, `test`, `save`, `clear` (also resets the language).
+`toggleCustom`, `applyPreset(ENDPOINT_PRESETS.ollama)` (also `lmstudio`, `jan` and `webslm` for
+`webslm serve`), `setEndpoint`, `setCustomModel`, `setRememberKey`, `setLanguage`, `settings`,
+`test`, `searchWebslm`, `save`, `clear` (also resets the language).
 
 ### The catalog
 

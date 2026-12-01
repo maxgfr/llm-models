@@ -35,6 +35,7 @@ describe("endpoints", () => {
       ["ollama", "http://localhost:11434/v1"],
       ["lmstudio", "http://localhost:1234/v1"],
       ["jan", "http://localhost:1337/v1"],
+      ["webslm", "http://127.0.0.1:8080/v1"],
     ]);
     for (const preset of Object.values(ENDPOINT_PRESETS))
       expect(endpointProblem(preset.endpoint)).toBeNull();

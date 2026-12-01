@@ -331,6 +331,8 @@ function catalogSampling(kind: string, reasoning: boolean): readonly SamplingPar
       return ["temperature", "topP", "seed"];
     case "openai-compatible":
       return ["temperature", "topP"];
+    case "webslm":
+      return ["temperature", "topP", "topK", "seed"];
     default:
       return [];
   }

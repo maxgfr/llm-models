@@ -21,7 +21,7 @@
     },
     "packages/llm-connect": {
       "name": "llm-connect",
-      "version": "2.9.1",
+      "version": "2.10.0",
       "dependencies": {
         "llm-models": "workspace:^",
       },
@@ -46,10 +46,12 @@
         "onnxruntime-web": "1.31.0-dev.20260914-8d85527a0",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
+        "webslm": ">=0.1.0 <1.0.0",
         "zod": "^4.4.3",
       },
       "peerDependencies": {
         "@ai-sdk/anthropic": "^4.0.0",
+        "@ai-sdk/elevenlabs": "^3.0.0",
         "@ai-sdk/fal": "^3.0.0",
         "@ai-sdk/gateway": "^4.0.0",
         "@ai-sdk/google": "^4.0.0",
@@ -62,9 +64,11 @@
         "ai": "^7.0.0",
         "onnxruntime-web": ">=1.22.0",
         "react": ">=18",
+        "webslm": ">=0.1.0 <1.0.0",
       },
       "optionalPeers": [
         "@ai-sdk/anthropic",
+        "@ai-sdk/elevenlabs",
         "@ai-sdk/fal",
         "@ai-sdk/gateway",
         "@ai-sdk/google",
@@ -77,13 +81,14 @@
         "ai",
         "onnxruntime-web",
         "react",
+        "webslm",
       ],
     },
     "packages/llm-models": {
       "name": "llm-models",
-      "version": "1.15.0",
+      "version": "1.16.3",
       "bin": {
-        "llm-models": "build/index.js",
+        "llm-models": "bin/llm-models.js",
       },
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.32.0",
@@ -1066,6 +1071,8 @@
     "vary": ["vary@1.1.2", "", {}, "sha512-BNGbWLfd0eUPabhkXUVm0j8uuvREyTh5ovRa/dyow/BqAbZJyC+5fU+IzQOzmAKzYqYRAISoRhdQr3eIZ/PXqg=="],
 
     "web-worker": ["web-worker@1.5.0", "", {}, "sha512-RiMReJrTAiA+mBjGONMnjVDP2u3p9R1vkcGz6gDIrOMT3oGuYwX2WRMYI9ipkphSuE5XKEhydbhNEJh4NY9mlw=="],
+
+    "webslm": ["webslm@0.2.0", "", { "peerDependencies": { "@ai-sdk/provider": "^4.0.0", "ai": "^7.0.0" }, "optionalPeers": ["@ai-sdk/provider", "ai"] }, "sha512-RASs+10H6uTIiI4sCJqS/CednEZrtqo6QH+SJVjUhHuzbNrvtHsU871vtMffSBsmZahvOVX95J0IpFVwyeKwFw=="],
 
     "whatwg-mimetype": ["whatwg-mimetype@3.0.0", "", {}, "sha512-nt+N2dzIutVRxARx1nghPKGv1xHikU7HKdfafKkLNLindmPU/ch3U31NOCGGA/dmPcmb1VlofO0vnKAcsm0o/Q=="],
 

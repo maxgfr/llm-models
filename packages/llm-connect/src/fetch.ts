@@ -20,6 +20,8 @@ const ALLOWED_HEADERS: Readonly<Record<ProviderKind, readonly string[]>> = {
   google: ["x-goog-api-key"],
   mistral: ["authorization"],
   "openai-compatible": ["authorization"],
+  // Runs in the page: it calls no provider API.
+  webslm: [],
 };
 
 /** The beta the SDK adds when it replays a `fallback` block, refused next to `fallbacks: "default"`. */
