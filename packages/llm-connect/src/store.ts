@@ -245,6 +245,8 @@ export function createLlmSettingsStore<E extends object = object>(
   const listeners = new Set<(state: LlmSettingsState<E>) => void>();
   // Whether the user changed the draft since it was last reset
   let edited = false;
+  // Bumped by every test(): only the latest one may report
+  let testRun = 0;
 
   function set(patch: Partial<Core>): void {
     const next: Core = { ...state, ...patch };
@@ -383,18 +385,29 @@ export function createLlmSettingsStore<E extends object = object>(
     settings,
 
     async test(testOptions = {}) {
+      const run = ++testRun;
+      const latest = () => run === testRun;
       set({ testing: true, testResult: null, loadProgress: null });
+      // The verdict of this draft only: an edit or another provider meanwhile makes it stale
+      const { draft } = state;
       try {
         const result = await testConnection(settings(), {
           mode: options.testMode ?? "models",
           signal: testOptions.signal,
           fetch: options.fetch,
-          onProgress: (loadProgress) => set({ loadProgress }),
+          onProgress: (loadProgress) => {
+            if (latest()) set({ loadProgress });
+          },
         });
-        set({ testing: false, testResult: result, loadProgress: null });
+        if (latest())
+          set({
+            testing: false,
+            loadProgress: null,
+            ...(state.draft === draft ? { testResult: result } : {}),
+          });
         return result;
       } catch (error) {
-        set({ testing: false, loadProgress: null });
+        if (latest()) set({ testing: false, loadProgress: null });
         throw error;
       }
     },
