@@ -1,6 +1,6 @@
 import { describeError, maskedErrorStatus, scrubSecret } from "./errors.js";
 import { loadModel } from "./model.js";
-import { anthropicBaseUrl, isAnthropicHost } from "./provider-kind.js";
+import { anthropicBaseUrl, isAnthropicHost, providerKindOf } from "./provider-kind.js";
 import { endpointProblem, type LlmSettings } from "./settings.js";
 import { isWebslm, isWebslmModel, type WebslmProgress } from "./webslm.js";
 
@@ -68,16 +68,16 @@ function trimBase(url: string): string {
  * Auth headers of a provider's own API: Anthropic and Google do not use bearer tokens, and
  * Anthropic's direct-browser opt-in goes to Anthropic's own host only.
  */
-function authHeaders(npm: string | undefined, key: string, url: string): Record<string, string> {
+function authHeaders(kind: string, key: string, url: string): Record<string, string> {
   const apiKey = key.trim();
   if (!apiKey) return {};
-  if (npm === "@ai-sdk/anthropic")
+  if (kind === "anthropic")
     return {
       "x-api-key": apiKey,
       "anthropic-version": "2023-06-01",
       ...(isAnthropicHost(url) && { "anthropic-dangerous-direct-browser-access": "true" }),
     };
-  if (npm === "@ai-sdk/google") return { "x-goog-api-key": apiKey };
+  if (kind === "google") return { "x-goog-api-key": apiKey };
   return { Authorization: `Bearer ${apiKey}` };
 }
 
@@ -100,10 +100,14 @@ function modelIds(data: unknown): string[] {
   return [];
 }
 
+/**
+ * A failed HTTP answer: `auth` for 401 and 403, and for a key refused under another status
+ * (Gemini answers a bad key with 400 INVALID_ARGUMENT, "API key not valid").
+ */
 function statusFailure(status: number, message?: string): ConnectionResult {
   return {
     ok: false,
-    reason: status === 401 || status === 403 ? "auth" : "http",
+    reason: describeError({ statusCode: status, message }).code === "auth" ? "auth" : "http",
     status,
     ...(message ? { message } : {}),
   };
@@ -141,9 +145,13 @@ async function getModels(
       headers,
       signal: timeoutSignal(options.signal, options.timeoutMs),
     });
-    if (!res.ok) return statusFailure(res.status);
     // Some servers answer without a list: reachable is enough
     const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      // The provider's message tells a refused key from another failure under the same status
+      const { message } = describeError({ statusCode: res.status, data }, apiKey.trim());
+      return statusFailure(res.status, message || undefined);
+    }
     // A gateway may answer an error with a 2xx status (Z.ai: {"code":500,"msg":"404 NOT_FOUND"})
     const masked = maskedErrorStatus(data);
     if (masked !== null) {
@@ -175,7 +183,7 @@ export function listEndpointModels(
   const url = `${trimBase(endpoint)}/models`;
   return getModels(
     url,
-    authHeaders(undefined, apiKey, url),
+    authHeaders("openai-compatible", apiKey, url),
     { timeoutMs: ENDPOINT_TIMEOUT_MS, ...options },
     apiKey,
   );
@@ -293,13 +301,15 @@ async function listModels(
       timeoutMs: options.timeoutMs ?? ENDPOINT_TIMEOUT_MS,
     });
   }
+  // The protocol, however the settings name its package ("@ai-sdk/anthropic" or "anthropic")
+  const kind = providerKindOf(settings);
   const api = trimBase(settings.providerApi ?? "");
-  const base = api && settings.providerNpm === "@ai-sdk/anthropic" ? anthropicBaseUrl(api) : api;
+  const base = api && kind === "anthropic" ? anthropicBaseUrl(api) : api;
   if (!base) return null;
   const url = `${base}/models`;
   return getModels(
     url,
-    authHeaders(settings.providerNpm, settings.apiKey, url),
+    authHeaders(kind, settings.apiKey, url),
     {
       signal: options.signal,
       fetch: options.fetch,

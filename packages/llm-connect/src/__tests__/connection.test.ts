@@ -103,6 +103,34 @@ describe("testConnection, models mode", () => {
     expect(calls[2].headers.authorization).toBe("Bearer key");
   });
 
+  it("sends the same auth headers for a provider named by its short name", async () => {
+    // registerProvider and createModel take "anthropic" as "@ai-sdk/anthropic"
+    const fetch = fakeFetch(() => json({ data: [] }));
+    await testConnection(
+      {
+        apiKey: "key",
+        model: "m",
+        providerNpm: "anthropic",
+        providerApi: "https://api.z.ai/api/anthropic",
+      },
+      { fetch },
+    );
+    await testConnection(
+      {
+        apiKey: "key",
+        model: "m",
+        providerNpm: "google",
+        providerApi: "https://generativelanguage.googleapis.com/v1beta",
+      },
+      { fetch },
+    );
+    expect(calls[0].url).toBe("https://api.z.ai/api/anthropic/v1/models");
+    expect(calls[0].headers["x-api-key"]).toBe("key");
+    expect(calls[0].headers.authorization).toBeUndefined();
+    expect(calls[1].headers["x-goog-api-key"]).toBe("key");
+    expect(calls[1].headers.authorization).toBeUndefined();
+  });
+
   it("lists Gemini's models by name", async () => {
     const fetch = fakeFetch(() =>
       json({ models: [{ name: "models/gemini-3-pro" }, { name: "models/gemini-3-flash" }] }),
@@ -176,6 +204,48 @@ describe("testConnection, models mode", () => {
       ok: false,
       reason: "config",
     });
+  });
+
+  it("reads Gemini's 400 for a bad key as a refused key", async () => {
+    // What generativelanguage.googleapis.com answers a key it does not know
+    const fetch = fakeFetch(() =>
+      json(
+        {
+          error: {
+            code: 400,
+            message: "API key not valid. Please pass a valid API key.",
+            status: "INVALID_ARGUMENT",
+          },
+        },
+        400,
+      ),
+    );
+    expect(
+      await testConnection(
+        {
+          apiKey: "bad-key",
+          model: "gemini-3-flash",
+          providerNpm: "@ai-sdk/google",
+          providerApi: "https://generativelanguage.googleapis.com/v1beta",
+        },
+        { fetch },
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "auth",
+      status: 400,
+      message: "API key not valid. Please pass a valid API key.",
+    });
+  });
+
+  it("keeps another 400 as an http failure, with the provider's message", async () => {
+    const fetch = fakeFetch(() => json({ error: { message: "Bad request" } }, 400));
+    expect(
+      await testConnection(
+        { apiKey: "k", model: "m", providerApi: "https://api.openai.com/v1" },
+        { fetch },
+      ),
+    ).toEqual({ ok: false, reason: "http", status: 400, message: "Bad request" });
   });
 
   it("gives up after the timeout: 5 s for an endpoint, 10 s for a provider by default", async () => {
@@ -292,6 +362,16 @@ describe("testConnection, generate mode", () => {
       reason: "auth",
       status: 401,
       message: "Incorrect API key",
+    });
+
+    // Gemini answers a bad key with 400 INVALID_ARGUMENT
+    registerMockModel(async () => {
+      throw apiError(400, "API key not valid. Please pass a valid API key.");
+    });
+    expect(await testConnection(settings, { mode: "generate" })).toMatchObject({
+      ok: false,
+      reason: "auth",
+      status: 400,
     });
 
     registerMockModel(async () => {

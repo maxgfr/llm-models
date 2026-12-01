@@ -230,6 +230,17 @@ describe("loadModel", () => {
     expect(text).toBe("OK");
   });
 
+  it("calls webslm for settings that name it by its provider id only", async () => {
+    // isWebslm (and so isConfigured and testConnection) takes these as webslm settings
+    const byId: LlmSettings = { apiKey: "", model: settings.model, providerId: WEBSLM_PROVIDER_ID };
+    const { model } = fakeModel();
+    registerFake(model);
+    expect(providerNameOf(byId)).toBe("webslm");
+    expect(providerKindOf(byId)).toBe("webslm");
+    expect(await loadModel(byId)).toBe(model as unknown as LanguageModel);
+    expect(await testConnection(byId)).toEqual({ ok: true, modelCount: 1, models: [byId.model] });
+  });
+
   it("says how to register webslm when it is not", () => {
     expect(() => requireProvider("webslm")).toThrow(/llm-connect\/providers\/webslm/);
   });
@@ -393,6 +404,39 @@ describe("store", () => {
     expect(store.getState().searchingWebslm).toBe(false);
     store.setSearch("org/");
     expect(store.getState().models.map((m) => m.id)).toEqual(["org/small"]);
+  });
+
+  it("stays searching until the latest of overlapping Hub searches ends", async () => {
+    const answers: (() => void)[] = [];
+    const module = fakeWebslm();
+    const search = module.searchModels;
+    module.searchModels = (query, options) =>
+      new Promise((resolve) => answers.push(() => resolve(search(query, options))));
+    const { store } = makeStore(async () => module);
+    await opened(store);
+    store.selectProvider("webslm");
+    // A search per keystroke
+    const first = store.searchWebslm("sm");
+    const second = store.searchWebslm("small");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    answers[0]();
+    await first;
+    expect(store.getState().searchingWebslm).toBe(true);
+    answers[1]();
+    await second;
+    expect(store.getState().searchingWebslm).toBe(false);
+    expect(store.getState().catalog?.webslm.models["org/small"]).toBeDefined();
+
+    // Answers out of order
+    const third = store.searchWebslm("qw");
+    const fourth = store.searchWebslm("qwen");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    answers[3]();
+    await fourth;
+    expect(store.getState().searchingWebslm).toBe(true);
+    answers[2]();
+    await third;
+    expect(store.getState().searchingWebslm).toBe(false);
   });
 
   it("refuses a Hub search when webslm is off", async () => {

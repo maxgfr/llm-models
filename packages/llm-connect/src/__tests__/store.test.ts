@@ -368,6 +368,41 @@ describe("createLlmSettingsStore", () => {
     expect(store.getState().testResult).toBeNull();
   });
 
+  it("drops a test result that arrives after the draft changed", async () => {
+    // Each listing answers when the test releases it
+    const answers: (() => void)[] = [];
+    const fetch = (() =>
+      new Promise<Response>((resolve) =>
+        answers.push(() => resolve(new Response(JSON.stringify({ data: [{ id: "m" }] })))),
+      )) as unknown as typeof globalThis.fetch;
+    const store = createLlmSettingsStore({
+      catalog: async () => catalog,
+      storage: memoryStorage().storage,
+      fetch,
+    });
+    store.open();
+    await settled(store);
+    store.setApiKey("sk-openai");
+    const first = store.test();
+    // The user switches provider while OpenAI's listing is in flight
+    store.selectProvider("anthropic");
+    store.setApiKey("sk-ant");
+    answers[0]();
+    expect(await first).toMatchObject({ ok: true });
+    // OpenAI's verdict says nothing about the Anthropic draft
+    expect(store.getState()).toMatchObject({ testing: false, testResult: null });
+
+    // Two tests in a row: only the latest one's verdict and end count
+    const second = store.test();
+    const third = store.test();
+    answers[1]();
+    await second;
+    expect(store.getState()).toMatchObject({ testing: true, testResult: null });
+    answers[2]();
+    await third;
+    expect(store.getState()).toMatchObject({ testing: false, testResult: { ok: true } });
+  });
+
   it("clears the saved settings, the keys and the endpoint", async () => {
     const { store } = makeStore();
     store.setApiKey("sk");

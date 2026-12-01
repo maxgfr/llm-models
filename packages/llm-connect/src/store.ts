@@ -245,6 +245,10 @@ export function createLlmSettingsStore<E extends object = object>(
   const listeners = new Set<(state: LlmSettingsState<E>) => void>();
   // Whether the user changed the draft since it was last reset
   let edited = false;
+  // Bumped by every test(): only the latest one may report
+  let testRun = 0;
+  // Hub searches in flight (one per keystroke, say): searching until the last one ends
+  let searches = 0;
 
   function set(patch: Partial<Core>): void {
     const next: Core = { ...state, ...patch };
@@ -383,46 +387,61 @@ export function createLlmSettingsStore<E extends object = object>(
     settings,
 
     async test(testOptions = {}) {
+      const run = ++testRun;
+      const latest = () => run === testRun;
       set({ testing: true, testResult: null, loadProgress: null });
+      // The verdict of this draft only: an edit or another provider meanwhile makes it stale
+      const { draft } = state;
       try {
         const result = await testConnection(settings(), {
           mode: options.testMode ?? "models",
           signal: testOptions.signal,
           fetch: options.fetch,
-          onProgress: (loadProgress) => set({ loadProgress }),
+          onProgress: (loadProgress) => {
+            if (latest()) set({ loadProgress });
+          },
         });
-        set({ testing: false, testResult: result, loadProgress: null });
+        if (latest())
+          set({
+            testing: false,
+            loadProgress: null,
+            ...(state.draft === draft ? { testResult: result } : {}),
+          });
         return result;
       } catch (error) {
-        set({ testing: false, loadProgress: null });
+        if (latest()) set({ testing: false, loadProgress: null });
         throw error;
       }
     },
 
     async searchWebslm(query, searchOptions = {}) {
       if (!webslmOptions) throw new Error("createLlmSettingsStore: `webslm` is not enabled");
+      searches++;
       set({ searchingWebslm: true });
+      let found: SlimModel[];
       try {
-        const found = await searchWebslmModels(query, {
+        found = await searchWebslmModels(query, {
           ...webslmOptions,
           ...(searchOptions.signal && { signal: searchOptions.signal }),
         });
-        const provider = state.catalog?.[WEBSLM_PROVIDER_ID];
-        if (state.catalog && provider) {
-          const models = { ...provider.models };
-          for (const model of found) models[model.id] ??= model;
-          set({
-            catalog: { ...state.catalog, [WEBSLM_PROVIDER_ID]: { ...provider, models } },
-            searchingWebslm: false,
-          });
-        } else {
-          set({ searchingWebslm: false });
-        }
-        return found;
       } catch (error) {
-        set({ searchingWebslm: false });
+        searches--;
+        set({ searchingWebslm: searches > 0 });
         throw error;
       }
+      searches--;
+      const provider = state.catalog?.[WEBSLM_PROVIDER_ID];
+      if (state.catalog && provider) {
+        const models = { ...provider.models };
+        for (const model of found) models[model.id] ??= model;
+        set({
+          catalog: { ...state.catalog, [WEBSLM_PROVIDER_ID]: { ...provider, models } },
+          searchingWebslm: searches > 0,
+        });
+      } else {
+        set({ searchingWebslm: searches > 0 });
+      }
+      return found;
     },
 
     async save(extra) {
