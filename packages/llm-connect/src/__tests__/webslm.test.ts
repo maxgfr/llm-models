@@ -230,6 +230,17 @@ describe("loadModel", () => {
     expect(text).toBe("OK");
   });
 
+  it("calls webslm for settings that name it by its provider id only", async () => {
+    // isWebslm (and so isConfigured and testConnection) takes these as webslm settings
+    const byId: LlmSettings = { apiKey: "", model: settings.model, providerId: WEBSLM_PROVIDER_ID };
+    const { model } = fakeModel();
+    registerFake(model);
+    expect(providerNameOf(byId)).toBe("webslm");
+    expect(providerKindOf(byId)).toBe("webslm");
+    expect(await loadModel(byId)).toBe(model as unknown as LanguageModel);
+    expect(await testConnection(byId)).toEqual({ ok: true, modelCount: 1, models: [byId.model] });
+  });
+
   it("says how to register webslm when it is not", () => {
     expect(() => requireProvider("webslm")).toThrow(/llm-connect\/providers\/webslm/);
   });

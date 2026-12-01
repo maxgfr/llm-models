@@ -3,10 +3,12 @@ import { type GuardedFetchOptions, guardedFetch } from "./fetch.js";
 import { providerKindOf } from "./provider-kind.js";
 import { hasProvider, requireProvider, resolveAlias } from "./registry.js";
 import type { LlmSettings } from "./settings.js";
+import { isWebslm, WEBSLM_NPM } from "./webslm.js";
 
 /** The registered provider name the settings call: OpenAI's SDK for custom endpoints and by default. */
 export function providerNameOf(settings: LlmSettings): string {
   if (settings.customEndpoint) return "openai";
+  if (isWebslm(settings)) return WEBSLM_NPM;
   return resolveAlias(settings.providerNpm || "openai");
 }
 

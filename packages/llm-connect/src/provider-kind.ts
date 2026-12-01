@@ -1,5 +1,6 @@
 import { OPENAI_DEFAULT_BASE_URL, resolveAlias } from "./registry.js";
 import type { LlmSettings } from "./settings.js";
+import { isWebslm } from "./webslm.js";
 
 /**
  * The protocol a model is called with, which decides what a request may carry: Anthropic Messages,
@@ -36,6 +37,7 @@ function trimBase(url: string): string {
  */
 export function providerKindOf(settings: LlmSettings): ProviderKind | (string & {}) {
   if (settings.customEndpoint) return "openai-compatible";
+  if (isWebslm(settings)) return "webslm";
   const name = resolveAlias(settings.providerNpm || "openai");
   if (
     name === "openai" &&
