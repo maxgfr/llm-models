@@ -265,7 +265,7 @@ llm-models local --recommend --vram 4000 --no-shader-f16 --low-resource --json
 | `--recommend` | Pick the best model for `--vram`; exits 1 when nothing fits |
 | `--vram <mb>` | GPU memory budget in MB (with `--recommend`), or a VRAM filter for the list |
 | `--download <mb>` | Largest acceptable weight download in MB |
-| `--need <needs>` | `json`, `multilingual`, `reasoning`, `long_context` (comma-separated or repeated) |
+| `--need <needs>` | `json`, `multilingual`, `reasoning`, `long_context` (comma-separated or repeated), for `--recommend` or as a filter for the list |
 | `--no-shader-f16` | The WebGPU adapter lacks `shader-f16`: only f32-compute (`q4f32`) models |
 | `--low-resource` | Only models WebLLM marks `low_resource_required` |
 | `--family <name>` | List only this family (qwen, llama, gemma, phi, smollm, mistral…) |

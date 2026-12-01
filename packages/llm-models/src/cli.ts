@@ -1309,6 +1309,15 @@ export function createProgram(): Command {
         }
         if (options.lowResource) models = models.filter((m) => m.low_resource_required);
         if (shaderF16 === false) models = models.filter((m) => m.compute_dtype === "f32");
+        // The abilities --need asks for, as --recommend reads them
+        const needs = new Set(options.need ?? []);
+        if (needs.has("json")) models = models.filter((m) => m.structured_output);
+        if (needs.has("multilingual")) models = models.filter((m) => m.multilingual);
+        if (needs.has("reasoning")) models = models.filter((m) => m.reasoning);
+        if (needs.has("long_context") && models.length > 0) {
+          const widest = Math.max(...models.map((m) => m.context_window ?? 0));
+          models = models.filter((m) => (m.context_window ?? 0) === widest);
+        }
         if (fmt === "table") {
           const { source } = browserModelCatalog();
           console.log(

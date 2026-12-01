@@ -324,6 +324,22 @@ describe("browser-models CLI", () => {
     expect(stderr).toContain("--vram");
   });
 
+  it("lists only the models with the abilities --need asks for", async () => {
+    const all = listBrowserModels();
+    for (const [need, ability] of [
+      ["json", "structured_output"],
+      ["multilingual", "multilingual"],
+      ["reasoning", "reasoning"],
+    ] as const) {
+      const { stdout, code } = await run("browser-models", "--need", need, "--json");
+      expect(code).toBe(0);
+      const listed = JSON.parse(stdout) as BrowserModel[];
+      expect(listed.length).toBeGreaterThan(0);
+      expect(listed.length).toBeLessThan(all.length);
+      expect(listed.every((m) => m[ability])).toBe(true);
+    }
+  });
+
   it("lists a family as CSV", async () => {
     const { stdout, code } = await run("browser-models", "--family", "qwen", "--format", "csv");
     expect(code).toBe(0);
