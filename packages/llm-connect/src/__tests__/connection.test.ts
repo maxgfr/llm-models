@@ -103,6 +103,34 @@ describe("testConnection, models mode", () => {
     expect(calls[2].headers.authorization).toBe("Bearer key");
   });
 
+  it("sends the same auth headers for a provider named by its short name", async () => {
+    // registerProvider and createModel take "anthropic" as "@ai-sdk/anthropic"
+    const fetch = fakeFetch(() => json({ data: [] }));
+    await testConnection(
+      {
+        apiKey: "key",
+        model: "m",
+        providerNpm: "anthropic",
+        providerApi: "https://api.z.ai/api/anthropic",
+      },
+      { fetch },
+    );
+    await testConnection(
+      {
+        apiKey: "key",
+        model: "m",
+        providerNpm: "google",
+        providerApi: "https://generativelanguage.googleapis.com/v1beta",
+      },
+      { fetch },
+    );
+    expect(calls[0].url).toBe("https://api.z.ai/api/anthropic/v1/models");
+    expect(calls[0].headers["x-api-key"]).toBe("key");
+    expect(calls[0].headers.authorization).toBeUndefined();
+    expect(calls[1].headers["x-goog-api-key"]).toBe("key");
+    expect(calls[1].headers.authorization).toBeUndefined();
+  });
+
   it("lists Gemini's models by name", async () => {
     const fetch = fakeFetch(() =>
       json({ models: [{ name: "models/gemini-3-pro" }, { name: "models/gemini-3-flash" }] }),
