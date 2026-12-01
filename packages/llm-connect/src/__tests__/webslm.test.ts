@@ -395,6 +395,39 @@ describe("store", () => {
     expect(store.getState().models.map((m) => m.id)).toEqual(["org/small"]);
   });
 
+  it("stays searching until the latest of overlapping Hub searches ends", async () => {
+    const answers: (() => void)[] = [];
+    const module = fakeWebslm();
+    const search = module.searchModels;
+    module.searchModels = (query, options) =>
+      new Promise((resolve) => answers.push(() => resolve(search(query, options))));
+    const { store } = makeStore(async () => module);
+    await opened(store);
+    store.selectProvider("webslm");
+    // A search per keystroke
+    const first = store.searchWebslm("sm");
+    const second = store.searchWebslm("small");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    answers[0]();
+    await first;
+    expect(store.getState().searchingWebslm).toBe(true);
+    answers[1]();
+    await second;
+    expect(store.getState().searchingWebslm).toBe(false);
+    expect(store.getState().catalog?.webslm.models["org/small"]).toBeDefined();
+
+    // Answers out of order
+    const third = store.searchWebslm("qw");
+    const fourth = store.searchWebslm("qwen");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    answers[3]();
+    await fourth;
+    expect(store.getState().searchingWebslm).toBe(true);
+    answers[2]();
+    await third;
+    expect(store.getState().searchingWebslm).toBe(false);
+  });
+
   it("refuses a Hub search when webslm is off", async () => {
     const store = createLlmSettingsStore({
       catalog: async () => catalog,
