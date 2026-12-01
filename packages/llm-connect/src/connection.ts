@@ -100,10 +100,14 @@ function modelIds(data: unknown): string[] {
   return [];
 }
 
+/**
+ * A failed HTTP answer: `auth` for 401 and 403, and for a key refused under another status
+ * (Gemini answers a bad key with 400 INVALID_ARGUMENT, "API key not valid").
+ */
 function statusFailure(status: number, message?: string): ConnectionResult {
   return {
     ok: false,
-    reason: status === 401 || status === 403 ? "auth" : "http",
+    reason: describeError({ statusCode: status, message }).code === "auth" ? "auth" : "http",
     status,
     ...(message ? { message } : {}),
   };
@@ -141,9 +145,13 @@ async function getModels(
       headers,
       signal: timeoutSignal(options.signal, options.timeoutMs),
     });
-    if (!res.ok) return statusFailure(res.status);
     // Some servers answer without a list: reachable is enough
     const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      // The provider's message tells a refused key from another failure under the same status
+      const { message } = describeError({ statusCode: res.status, data }, apiKey.trim());
+      return statusFailure(res.status, message || undefined);
+    }
     // A gateway may answer an error with a 2xx status (Z.ai: {"code":500,"msg":"404 NOT_FOUND"})
     const masked = maskedErrorStatus(data);
     if (masked !== null) {

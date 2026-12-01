@@ -178,6 +178,48 @@ describe("testConnection, models mode", () => {
     });
   });
 
+  it("reads Gemini's 400 for a bad key as a refused key", async () => {
+    // What generativelanguage.googleapis.com answers a key it does not know
+    const fetch = fakeFetch(() =>
+      json(
+        {
+          error: {
+            code: 400,
+            message: "API key not valid. Please pass a valid API key.",
+            status: "INVALID_ARGUMENT",
+          },
+        },
+        400,
+      ),
+    );
+    expect(
+      await testConnection(
+        {
+          apiKey: "bad-key",
+          model: "gemini-3-flash",
+          providerNpm: "@ai-sdk/google",
+          providerApi: "https://generativelanguage.googleapis.com/v1beta",
+        },
+        { fetch },
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "auth",
+      status: 400,
+      message: "API key not valid. Please pass a valid API key.",
+    });
+  });
+
+  it("keeps another 400 as an http failure, with the provider's message", async () => {
+    const fetch = fakeFetch(() => json({ error: { message: "Bad request" } }, 400));
+    expect(
+      await testConnection(
+        { apiKey: "k", model: "m", providerApi: "https://api.openai.com/v1" },
+        { fetch },
+      ),
+    ).toEqual({ ok: false, reason: "http", status: 400, message: "Bad request" });
+  });
+
   it("gives up after the timeout: 5 s for an endpoint, 10 s for a provider by default", async () => {
     expect(
       await testConnection(
@@ -292,6 +334,16 @@ describe("testConnection, generate mode", () => {
       reason: "auth",
       status: 401,
       message: "Incorrect API key",
+    });
+
+    // Gemini answers a bad key with 400 INVALID_ARGUMENT
+    registerMockModel(async () => {
+      throw apiError(400, "API key not valid. Please pass a valid API key.");
+    });
+    expect(await testConnection(settings, { mode: "generate" })).toMatchObject({
+      ok: false,
+      reason: "auth",
+      status: 400,
     });
 
     registerMockModel(async () => {
