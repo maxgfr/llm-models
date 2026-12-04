@@ -13,6 +13,10 @@
 //     ctx("llm-connect/v2/dek-wrap", id)) and the check key ("llm-connect/v2/check-key");
 //   check = HMAC-SHA256(check key, ctx("llm-connect/v2/passphrase-check", id)).
 
+import { type Argon2WorkerOption, deriveVaultKey } from "./argon2.js";
+
+export type { Argon2WorkerOption } from "./argon2.js";
+
 import {
   AEAD_OVERHEAD,
   ctx,
@@ -20,7 +24,6 @@ import {
   loadPqbox,
   type Pqbox,
   toBytes,
-  VAULT_ARGON2ID,
   VAULT_FORMAT_VERSION,
   versioned,
 } from "./pqbox.js";
@@ -54,7 +57,10 @@ export type KeyVaultErrorCode =
   | "invalid-input"
   /** What is stored was modified: authentication failed or the data is malformed. */
   | "tampered"
-  /** A stored format this version does not read (another version byte, or llm-connect 2.11's). */
+  /**
+   * A stored format this version does not read (another version byte, or llm-connect 2.11's).
+   * Such a record is never overwritten: `set` refuses it, `delete` or `reset` remove it.
+   */
   | "unsupported"
   /** IndexedDB refused a write. */
   | "storage";
@@ -81,6 +87,14 @@ export interface KeyVaultOptions {
   dbName: string;
   /** Lock after this long without use (`get`, `set`, `delete`, `list`, `touch`). Off by default. */
   autoLockMs?: number;
+  /**
+   * Where Argon2id runs: `"auto"` (default) in llm-connect's own Web Worker on a
+   * page's main thread and inline elsewhere; a function returning a `Worker` that
+   * runs llm-connect's `argon2-worker.js` (for a bundler that does not follow
+   * `new URL(…, import.meta.url)`); `false` always inline. A worker that cannot
+   * start or answer falls back to inline.
+   */
+  argon2Worker?: Argon2WorkerOption;
 }
 
 export interface UnlockOptions {
@@ -230,18 +244,20 @@ function open(pqbox: Pqbox, key: Bytes, sealed: Bytes, aad: Bytes): Bytes {
 
 /**
  * The wrap key and the check key of a passphrase: Argon2id with the costs of
- * the format version (never read from storage), then HKDF-SHA256.
+ * the format version (never read from storage), off the page's thread when it
+ * can (see `deriveVaultKey`), then HKDF-SHA256.
  */
-function passphraseKeys(
+async function passphraseKeys(
   pqbox: Pqbox,
   passphrase: string,
   salt: Bytes,
   id: Bytes,
-): { wrapKey: Bytes; checkKey: Bytes } {
+  worker: Argon2WorkerOption,
+): Promise<{ wrapKey: Bytes; checkKey: Bytes }> {
   const password = normalizePassphrase(passphrase);
   let material: Bytes | undefined;
   try {
-    material = pqbox.passwordDeriveKey(password, salt, VAULT_ARGON2ID);
+    material = await deriveVaultKey(password, salt, { worker });
     const hkdf = (info: string) =>
       pqbox.hkdfSha256(material as Bytes, { salt: id, info: utf8(info), length: KEY_BYTES });
     return { wrapKey: hkdf(LABELS.vaultWrapKey), checkKey: hkdf(LABELS.vaultCheckKey) };
@@ -372,7 +388,11 @@ async function indexedDbBackend(dbName: string): Promise<Backend | null> {
  * or a random source (pqbox cannot run) secrets are kept in memory unencrypted
  * and `lock()` forgets them.
  */
-export function createKeyVault({ dbName, autoLockMs }: KeyVaultOptions): KeyVault {
+export function createKeyVault({
+  dbName,
+  autoLockMs,
+  argon2Worker = "auto",
+}: KeyVaultOptions): KeyVault {
   let state: KeyVaultState = "loading";
   let backend: Backend | null = null;
   let pqbox: Pqbox | null = null;
@@ -437,9 +457,14 @@ export function createKeyVault({ dbName, autoLockMs }: KeyVaultOptions): KeyVaul
   }
 
   /** A header wrapping `raw` under `passphrase`, with a fresh salt. */
-  function sealHeader(pq: Pqbox, id: Bytes, raw: Bytes, passphrase: string): VaultHeader {
+  async function sealHeader(
+    pq: Pqbox,
+    id: Bytes,
+    raw: Bytes,
+    passphrase: string,
+  ): Promise<VaultHeader> {
     const salt = pq.passwordGenerateSalt();
-    const { wrapKey, checkKey } = passphraseKeys(pq, passphrase, salt, id);
+    const { wrapKey, checkKey } = await passphraseKeys(pq, passphrase, salt, id, argon2Worker);
     try {
       return {
         id,
@@ -454,8 +479,14 @@ export function createKeyVault({ dbName, autoLockMs }: KeyVaultOptions): KeyVaul
   }
 
   /** The raw vault key of `stored`, or `wrong-passphrase` / `tampered`. */
-  function openHeader(pq: Pqbox, stored: VaultHeader, passphrase: string): Bytes {
-    const { wrapKey, checkKey } = passphraseKeys(pq, passphrase, stored.salt, stored.id);
+  async function openHeader(pq: Pqbox, stored: VaultHeader, passphrase: string): Promise<Bytes> {
+    const { wrapKey, checkKey } = await passphraseKeys(
+      pq,
+      passphrase,
+      stored.salt,
+      stored.id,
+      argon2Worker,
+    );
     try {
       if (!pq.hmacSha256Verify(checkKey, ctx(LABELS.vaultCheck, stored.id), stored.check))
         throw new KeyVaultError("wrong-passphrase", "Wrong passphrase");
@@ -607,13 +638,14 @@ export function createKeyVault({ dbName, autoLockMs }: KeyVaultOptions): KeyVaul
       const id = pq.generateKey().slice(0, ID_BYTES);
       const raw = pq.generateKey();
       try {
-        const sealed = sealHeader(pq, id, raw, passphrase);
+        const sealed = await sealHeader(pq, id, raw, passphrase);
         const added = await storage(() =>
           (backend as Backend).add(META, HEADER_ID, encodeHeader(sealed)),
         );
         if (!added) {
           header = await readHeader().catch(() => null);
-          setState("locked");
+          // Another create of this page may have won meanwhile: keep it unlocked
+          if ((state as KeyVaultState) !== "unlocked") setState("locked");
           throw new KeyVaultError("exists", "A vault exists already");
         }
         // Stale records of a vault reset elsewhere would never decrypt
@@ -645,7 +677,7 @@ export function createKeyVault({ dbName, autoLockMs }: KeyVaultOptions): KeyVaul
         setState("empty");
         throw new KeyVaultError("no-vault", "No vault on this device");
       }
-      const raw = openHeader(pq, stored, passphrase);
+      const raw = await openHeader(pq, stored, passphrase);
       try {
         await applyDeviceOption(pq, raw, stored.id, options);
         header = stored;
@@ -672,9 +704,9 @@ export function createKeyVault({ dbName, autoLockMs }: KeyVaultOptions): KeyVaul
       const stored = await readHeader();
       if (!stored) throw new KeyVaultError("no-vault", "No vault on this device");
       normalizePassphrase(newPassphrase);
-      const raw = openHeader(pq, stored, oldPassphrase);
+      const raw = await openHeader(pq, stored, oldPassphrase);
       try {
-        const next = sealHeader(pq, stored.id, raw, newPassphrase);
+        const next = await sealHeader(pq, stored.id, raw, newPassphrase);
         await storage(() => (backend as Backend).put(META, HEADER_ID, encodeHeader(next)));
         header = next;
       } finally {
@@ -731,6 +763,16 @@ export function createKeyVault({ dbName, autoLockMs }: KeyVaultOptions): KeyVaul
         return;
       }
       const { pq, id, at } = await unlocked();
+      // A record of another format (a newer llm-connect) is refused, never replaced
+      const existing = await (backend as Backend).get(SECRETS, name);
+      if (existing !== undefined) {
+        try {
+          readBlob(existing, `record ${name}`);
+        } catch (error) {
+          if (error instanceof KeyVaultError && error.code === "unsupported") throw error;
+          // Malformed or tampered: replaced by the new value
+        }
+      }
       const bytes = utf8(secret);
       const record = versioned(
         VAULT_FORMAT_VERSION,

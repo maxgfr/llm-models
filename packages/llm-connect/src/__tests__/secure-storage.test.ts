@@ -165,14 +165,83 @@ describe("secureStorage", () => {
     bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 1;
     stores.session.setItem("prefs-key", btoa(String.fromCharCode(...bytes)));
     expect(await secureStorage(options).loadDraft?.()).toMatchObject({ apiKey: "" });
-    // Another version byte is refused
-    bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 1;
-    bytes[0] = 2;
-    stores.session.setItem("prefs-key", btoa(String.fromCharCode(...bytes)));
-    expect(await secureStorage(options).loadDraft?.()).toMatchObject({ apiKey: "" });
     // The JSON format of llm-connect 2.11 (AES-GCM) is not read
     stores.session.setItem("prefs-key", JSON.stringify({ v: 2, iv: "AAAA", ciphertext: "AAAA" }));
     expect(await secureStorage(options).loadDraft?.()).toMatchObject({ apiKey: "" });
+  });
+
+  describe("a key of another format (another version byte)", () => {
+    async function rememberedRecord(): Promise<Uint8Array> {
+      const stored = await readSecrets();
+      const record = stored.find(
+        (value) => value instanceof Uint8Array && value.length > 33,
+      ) as Uint8Array;
+      expect(record).toBeDefined();
+      return record;
+    }
+
+    function overwrite(key: string, value: unknown): Promise<void> {
+      return new Promise((resolve, reject) => {
+        const open = indexedDB.open("secrets");
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          const tx = db.transaction("kv", "readwrite");
+          tx.objectStore("kv").put(value, key);
+          tx.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      });
+    }
+
+    it("is reported as unsupported, not as absent, and a save never overwrites it", async () => {
+      await secureStorage(options).save({ apiKey: KEY, model: "m" }, { rememberKey: true });
+      const future = new Uint8Array(await rememberedRecord());
+      future[0] = 7;
+      await overwrite("api-key", future);
+
+      const storage = secureStorage(options);
+      await expect(storage.loadDraft?.()).rejects.toMatchObject({
+        name: "SealedStoreError",
+        code: "unsupported",
+      });
+      await expect(storage.load()).rejects.toMatchObject({ code: "unsupported" });
+      for (const rememberKey of [true, false]) {
+        await expect(
+          storage.save({ apiKey: "another-key", model: "m" }, { rememberKey }),
+        ).rejects.toMatchObject({ code: "unsupported" });
+        await expect(
+          storage.save({ apiKey: "", model: "m" }, { rememberKey }),
+        ).rejects.toMatchObject({ code: "unsupported" });
+      }
+      expect(await readSecrets()).toContainEqual(future);
+      expect(stores.session.getItem("prefs-key")).toBeNull();
+
+      // clear() is the explicit way out
+      await storage.clear();
+      expect(await readSecrets()).toEqual([]);
+      expect(await storage.save({ apiKey: KEY, model: "m" }, { rememberKey: true })).toBe(true);
+      expect((await secureStorage(options).load())?.apiKey).toBe(KEY);
+    });
+
+    it("in sessionStorage is reported as unsupported and kept", async () => {
+      await secureStorage(options).save({ apiKey: KEY, model: "m" }, { rememberKey: false });
+      const bytes = Uint8Array.from(atob(stores.session.getItem("prefs-key") ?? ""), (c) =>
+        c.charCodeAt(0),
+      );
+      bytes[0] = 2;
+      const foreign = btoa(String.fromCharCode(...bytes));
+      stores.session.setItem("prefs-key", foreign);
+      const storage = secureStorage(options);
+      await expect(storage.loadDraft?.()).rejects.toMatchObject({ code: "unsupported" });
+      await expect(
+        storage.save({ apiKey: "another-key", model: "m" }, { rememberKey: false }),
+      ).rejects.toMatchObject({ code: "unsupported" });
+      expect(stores.session.getItem("prefs-key")).toBe(foreign);
+    });
   });
 
   it("keeps the key in memory without IndexedDB", async () => {

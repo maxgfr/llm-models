@@ -82,6 +82,7 @@ export {
   guardedFetch,
 } from "./fetch.js";
 export {
+  type Argon2WorkerOption,
   createKeyVault,
   type KeyVault,
   KeyVaultError,
@@ -131,6 +132,8 @@ export {
   isSealedRecord,
   type SealedRecord,
   type SealedStore,
+  SealedStoreError,
+  type SealedStoreErrorCode,
   type SealedStoreOptions,
   SealedStoreUnavailable,
   sealedStore,

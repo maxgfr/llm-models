@@ -385,7 +385,7 @@ Options:
 | Option | Default | |
 |--------|---------|-|
 | `catalog` | required | A URL (`"/models.json"`) or a loader such as `liveCatalog(…)`; `catalogUrl` is a deprecated alias |
-| `storage` | required | `secureStorage(…)`, `vaultStorage(…)`, `webStorage(…)` or your own `SettingsStorage` |
+| `storage` | required | `secureStorage(…)`, `vaultStorage(…)` or your own `SettingsStorage` (`webStorage(…)` is deprecated: migrate from it) |
 | `recommended` | `DEFAULT_RECOMMENDED` | Provider ids listed first: OpenAI, Anthropic, Google, Mistral |
 | `testMode` | `"models"` | The `testConnection` mode of `test()`: `models` (free), `auto` (model list, a generation only when there is none) or `generate` |
 | `defaults` | | `providerId`, `model`, `rememberKey` (false), `language` (the browser's) |
@@ -438,6 +438,10 @@ these requests and for `fallbackUrl`.
   `'wasm-unsafe-eval'`), the key lasts for the page, in memory;
 - `clear()` removes the preferences, the ciphertext and the encryption key.
 - a key saved by llm-connect 2.11 or earlier (AES-GCM) is not read: the form asks for it again.
+- a key sealed in a format this version does not read (another version byte, from a newer
+  llm-connect) is not taken for a missing one: `load`, `loadDraft` and `save` reject with a
+  `SealedStoreError` whose `code` is `unsupported`, and nothing overwrites or deletes it but
+  `clear()`. Tell the user the key was saved by a newer version of the app.
 
 The key never appears in clear in cookies, `localStorage`, `sessionStorage` or IndexedDB, and a
 copy of `sessionStorage` alone is opaque. The encryption key sits in the same browser profile,
@@ -449,8 +453,11 @@ pqbox is imported on first use (its WebAssembly module, embedded in the package,
 an app that never stores a secret does not load it. Pages with a Content-Security-Policy need
 `'wasm-unsafe-eval'` in `script-src`.
 
-`webStorage({ prefsKey, apiKeyKey })` keeps the key in clear text, in `sessionStorage` or in
-`localStorage` when remembered; it stays for compatibility. Any other scheme fits the
+`webStorage({ prefsKey, apiKeyKey })` is **deprecated**: it keeps the key in clear text, in
+`sessionStorage` or in `localStorage` when remembered, where any script of the origin, a browser
+extension or a copy of the profile reads it. It stays exported (until the next major version) only
+as a source to migrate from: `migrateToVault(webStorage(…), vaultStorage(…))`, or read it once and
+save through `secureStorage`, then `clear()` it. Any other scheme fits the
 `SettingsStorage` interface (`load`, optional `loadDraft`, `save`, `clear`); its `save` resolves
 to `false` when it could only keep the settings for the page.
 
@@ -471,6 +478,12 @@ const token = await secrets.get("github-token"); // null when absent or no longe
 await secrets.delete("github-token");
 ```
 
+- `get` and `unseal` resolve to null for a value that is absent, tampered with or sealed under a
+  key that is gone. A value or key of another format (another version byte, written by a newer
+  llm-connect) rejects with a `SealedStoreError` (`code: "unsupported"`, `version`: the byte
+  found) instead of reading as absent, and `set` rejects the same way rather than overwrite it;
+  only `delete(name)` or `destroy()` remove it.
+
 - XChaCha20-Poly1305 (pqbox) under a random 256-bit key kept in the IndexedDB database `dbName`, a
   fresh 192-bit nonce on every write, and the name bound as additional data: a record copied under
   another name does not open.
@@ -490,7 +503,7 @@ import { sealedStore } from "llm-connect/sealed-store";
 
 ### Choosing a storage
 
-| | `webStorage` | `secureStorage` | `vaultStorage` + `createKeyVault` |
+| | `webStorage` (deprecated) | `secureStorage` | `vaultStorage` + `createKeyVault` |
 |-|-|-|-|
 | Key at rest | In clear | XChaCha20-Poly1305 under a random key stored next to it | XChaCha20-Poly1305 under a vault key wrapped by a key derived from the passphrase (Argon2id) |
 | Keys | One | One | One per provider (any name) |
@@ -499,7 +512,7 @@ import { sealedStore } from "llm-connect/sealed-store";
 | Script in the page (XSS, a compromised dependency) | Reads the key | Reads the encryption key and decrypts at any time | Reads keys only while the vault is unlocked; nothing while locked |
 | A browser extension or the OS | Reads the key | Reads the key | Reads the key while unlocked, or captures the passphrase |
 
-- `webStorage`: an app that already stores keys this way, or keys with no value (a local server).
+- `webStorage`: deprecated; only to migrate the keys an app already stored this way.
 - `secureStorage`: the default. No prompt and never in clear, but whoever reads the whole profile,
   or a script running in the page, can still decrypt the key.
 - The vault: keys worth a prompt (paid accounts, several providers), shared or unmanaged devices,
@@ -513,6 +526,7 @@ import { sealedStore } from "llm-connect/sealed-store";
 import { createKeyVault, createLlmSettingsStore, vaultStorage } from "llm-connect";
 
 const vault = createKeyVault({ dbName: "my-app-vault", autoLockMs: 15 * 60_000 });
+// Options: dbName, autoLockMs, argon2Worker ("auto" by default, see below)
 if ((await vault.load()) === "empty") await vault.create(passphrase);
 else if (vault.isLocked) await vault.unlock(passphrase);
 
@@ -544,8 +558,9 @@ read yet), `empty` (no vault: `create`), `locked` (`unlock`), `unlocked`.
 
 Errors are `KeyVaultError`s with a `code`: `no-vault`, `exists`, `locked`, `wrong-passphrase`,
 `invalid-input` (an empty passphrase or name), `tampered`, `unsupported` (a stored format this
-version does not read: another version byte, or a vault of llm-connect 2.11 and earlier) or
-`storage` (IndexedDB refused a write).
+version does not read: another version byte, or a vault of llm-connect 2.11 and earlier; `set`
+refuses to overwrite such a record, `delete` and `reset` remove it) or `storage` (IndexedDB
+refused a write).
 
 **A lost passphrase cannot be recovered.** Nothing else unwraps the vault key, so the secrets are
 gone with it. `reset()` is the only way out: it works while locked, asks for no passphrase, and
@@ -565,9 +580,20 @@ cryptography):
   (`VAULT_ARGON2ID`), never read from storage, so stored data cannot ask for weaker or ruinous
   costs; raising them is a new format version. HKDF-SHA256 expands the output into a key that wraps
   the vault key (XChaCha20-Poly1305) and an HMAC-SHA256 key whose tag tells a wrong passphrase
-  (`wrong-passphrase`) from tampering (`tampered`). pqbox runs Argon2id synchronously in
-  WebAssembly, so `create`, `unlock` and `changePassphrase` hold the page for a fraction of a second
-  to about a second.
+  (`wrong-passphrase`) from tampering (`tampered`).
+- **Off the page's thread**: pqbox runs Argon2id synchronously in WebAssembly (64 MiB, a fraction
+  of a second to about a second), so on a page's main thread `create`, `unlock` and
+  `changePassphrase` run it in a module Web Worker, as pqbox's integration guide asks. The worker
+  (`argon2-worker.js`, next to the vault in the package) is started with
+  `new Worker(new URL("./argon2-worker.js", import.meta.url), { type: "module" })`, the form Vite,
+  webpack 5, Next.js and Parcel emit as a separate chunk; it is stopped after each derivation so its
+  64 MiB are given back, and it uses the format's costs, never costs sent to it. Where there is no
+  page (Node, Bun, tests, inside a worker already), or when the worker cannot start or answer
+  within 30 s, the derivation runs inline: the same key, only the pause. `argon2Worker` changes
+  this: `false` always inline, or a function returning your own `Worker` running that script,
+  for a bundler that does not follow `new URL(…, import.meta.url)` (Vite's dependency
+  pre-bundling in dev is one: add `llm-connect` to `optimizeDeps.exclude`). A CSP needs
+  `worker-src 'self'` (or `blob:` if your bundler inlines workers).
 - **Formats**: every stored record starts with a version byte (`VAULT_FORMAT_VERSION`, 2), and any
   other version is refused (`unsupported`), never guessed. Vaults written by llm-connect 2.11 and
   earlier (AES-GCM, PBKDF2) are refused the same way: `reset()` and create a new one.
@@ -589,7 +615,7 @@ cryptography):
 - **Fallbacks**: without IndexedDB (some private modes) the vault works in memory for the page
   (`vault.persistent` is false); without WebAssembly (a Content-Security-Policy without
   `'wasm-unsafe-eval'`) secrets are kept in memory unencrypted and `lock()` forgets them, as
-  `secureStorage` keeps its key for the page.
+  `secureStorage` keeps its key for the page (`vault.persistent` is false too).
 
 The encryption is symmetric with 256-bit keys, which is considered resistant to quantum
 computers; nothing here is a key exchange.
@@ -606,9 +632,13 @@ keeps the others (`vault.reset()` removes everything). To fill the form when the
 provider, read `vault.get(providerId)` and pass it to `store.setApiKey`.
 
 `migrateToVault(from, to)` moves saved settings from `secureStorage` or `webStorage` to a
-`vaultStorage`: the key is written to the (unlocked) vault first, then `from.clear()` erases the old
-copy (and `secureStorage`'s encryption key), then the preferences are written again. It resolves to
-whether a key moved.
+`vaultStorage`: the key is written to the (unlocked) vault first and read back from IndexedDB, then
+`from.clear()` erases the old copy (and `secureStorage`'s encryption key), then the preferences are
+written again. It resolves to whether a key moved. The old copy stays in place (and it resolves to
+`false`) when there is no key, when the preferences could not be stored, and when the vault only
+lives for the page (`vault.persistent` is false: IndexedDB blocked, or pqbox could not load), since
+the key would otherwise be gone at the next reload: call it again on a later load. For a target
+that is not a `vaultStorage`, the key is read back through it before `from` is cleared.
 
 ```ts
 const legacy = secureStorage({ prefsKey: "my-app-ai", dbName: "my-app-secrets" });
@@ -660,9 +690,9 @@ What stays outside pqbox:
   browser or the runtime.
 - **Provider authentication** (API keys in `Authorization` / `x-api-key` headers): the providers'
   protocols; the key is stored with pqbox as above.
-- **Argon2id on the page's thread**: pqbox's integration guide asks for the derivation off the UI
-  thread. llm-connect is a library without a bundler step of its own, so it runs it in the calling
-  thread; an app that cannot afford the pause can create the vault inside a worker.
+- **Argon2id inline as a fallback**: pqbox's integration guide asks for the derivation off the UI
+  thread. On a page it runs in llm-connect's Web Worker; it falls back to the calling thread only
+  where the worker cannot start or answer (see [Key vault](#key-vault), `argon2Worker`).
 
 ### Response language
 

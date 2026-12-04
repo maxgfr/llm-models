@@ -48,6 +48,11 @@ function fromBase64(text: string): Uint8Array {
  * page (an XSS) can read it and decrypt, and so can whoever copies the whole
  * profile. The Content-Security-Policy is what protects against the first; a
  * passphrase (`createKeyVault`) against both.
+ *
+ * A key stored in a format this version does not read (another version byte,
+ * from a newer llm-connect) is not taken for an absent one: `load`, `loadDraft`
+ * and `save` reject with a `SealedStoreError` whose code is `unsupported`, and
+ * nothing overwrites or deletes it but `clear()`.
  */
 export function secureStorage<E extends object = object>({
   prefsKey,
@@ -71,11 +76,19 @@ export function secureStorage<E extends object = object>({
 
   async function readKey(rememberKey: boolean): Promise<string> {
     if (!sealed.available) return "";
+    // A record of another format rejects (SealedStoreError "unsupported") rather than read as absent
     const key = rememberKey
       ? await sealed.get(API_KEY_ID)
       : await sealed.unseal(API_KEY_ID, sessionSecret());
     // Tampered or undecryptable (the encryption key was cleared): ask for the key again
     return key ?? "";
+  }
+
+  /** Rejects with `unsupported` when either copy of the key is of another format, before any write. */
+  async function refuseForeignKey(): Promise<void> {
+    if (!sealed.available) return;
+    await sealed.get(API_KEY_ID);
+    await sealed.unseal(API_KEY_ID, sessionSecret());
   }
 
   /** Whether the key will survive a reload (no key to keep counts as kept). */
@@ -108,6 +121,7 @@ export function secureStorage<E extends object = object>({
       return isConfigured(draft) ? draft : null;
     },
     async save(settings, { rememberKey }) {
+      await refuseForeignKey();
       const { apiKey, ...prefs } = settings;
       const stored = writeWeb("localStorage", prefsKey, JSON.stringify({ ...prefs, rememberKey }));
       memoryKey = apiKey;

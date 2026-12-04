@@ -203,4 +203,119 @@ describe("migrateToVault", () => {
     ).rejects.toMatchObject({ code: "locked" });
     expect(stores.local.getItem("key")).toBe("test-key-1");
   });
+
+  it("keeps the old copy when IndexedDB is blocked and the vault only lives in memory", async () => {
+    const from = webStorage({ prefsKey: "prefs", apiKeyKey: "key" });
+    await from.save({ apiKey: "test-key-1", model: "gpt" }, { rememberKey: true });
+    const g = globalThis as { indexedDB?: IDBFactory };
+    g.indexedDB = undefined;
+    const memoryVault = createKeyVault({ dbName: "vault" });
+    await memoryVault.create(PASSPHRASE);
+    expect(memoryVault.persistent).toBe(false);
+    expect(
+      await migrateToVault(from, vaultStorage({ vault: memoryVault, prefsKey: "prefs" })),
+    ).toBe(false);
+    expect(stores.local.getItem("key")).toBe("test-key-1");
+    expect(await memoryVault.list()).toEqual([]);
+    // After a reload the key is still there to migrate
+    expect((await from.load())?.apiKey).toBe("test-key-1");
+  });
+
+  it("keeps the old copy when pqbox cannot load and the vault keeps secrets for the page", async () => {
+    const from = secureStorage({ prefsKey: "old-prefs", dbName: "old-secrets" });
+    await from.save(
+      { apiKey: "test-key-2", model: "claude", providerId: "anthropic" },
+      { rememberKey: true },
+    );
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    Object.defineProperty(globalThis, "crypto", { value: {}, configurable: true });
+    try {
+      const plainVault = createKeyVault({ dbName: "vault" });
+      await plainVault.create(PASSPHRASE);
+      expect(plainVault.persistent).toBe(false);
+      expect(
+        await migrateToVault(from, vaultStorage({ vault: plainVault, prefsKey: "prefs" })),
+      ).toBe(false);
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, "crypto", descriptor);
+    }
+    expect(await readKv("old-secrets")).toHaveLength(2);
+    expect(
+      (await secureStorage({ prefsKey: "old-prefs", dbName: "old-secrets" }).load())?.apiKey,
+    ).toBe("test-key-2");
+  });
+
+  it("keeps the old copy when the key does not read back from the vault", async () => {
+    const from = webStorage({ prefsKey: "prefs", apiKeyKey: "key" });
+    await from.save(
+      { apiKey: "test-key-1", model: "gpt", providerId: "openai" },
+      { rememberKey: false },
+    );
+    await vault.create(PASSPHRASE);
+    // A vault whose writes do not land (another tab reset it, storage evicted…)
+    const lossy: KeyVault = Object.create(vault, {
+      set: { value: async () => {} },
+    });
+    expect(await migrateToVault(from, vaultStorage({ vault: lossy, prefsKey: "prefs" }))).toBe(
+      false,
+    );
+    expect(stores.session.getItem("key")).toBe("test-key-1");
+    // The shared preferences are `from`'s again
+    expect(await from.load()).toMatchObject({ apiKey: "test-key-1", rememberKey: false });
+  });
+
+  it("reads the key back through any other target storage before clearing", async () => {
+    const from = webStorage({ prefsKey: "prefs", apiKeyKey: "key" });
+    await from.save({ apiKey: "test-key-1", model: "gpt" }, { rememberKey: true });
+    const blackHole = {
+      load: async () => null,
+      save: async () => true,
+      clear: async () => {},
+    };
+    expect(await migrateToVault(from, blackHole)).toBe(false);
+    expect(stores.local.getItem("key")).toBe("test-key-1");
+  });
+});
+
+describe("vaultStorage with a record of another format", () => {
+  async function seedForeign() {
+    await vault.create(PASSPHRASE);
+    await vault.set("openai", "test-key-1");
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open("vault");
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const future = await new Promise<Uint8Array>((resolve) => {
+      const tx = db.transaction("secrets", "readwrite");
+      const objects = tx.objectStore("secrets");
+      const read = objects.get("openai");
+      read.onsuccess = () => {
+        const bytes = new Uint8Array(read.result as Uint8Array);
+        bytes[0] = 3;
+        objects.put(bytes, "openai");
+        tx.oncomplete = () => resolve(bytes);
+      };
+    });
+    db.close();
+    return future;
+  }
+
+  it("reports it as unsupported and never overwrites or deletes it", async () => {
+    await seedForeign();
+    const storage = vaultStorage({ vault, prefsKey: "prefs" });
+    stores.local.setItem("prefs", JSON.stringify({ model: "gpt", providerId: "openai" }));
+    await expect(storage.load()).rejects.toMatchObject({ code: "unsupported" });
+    await expect(vault.set("openai", "test-key-2")).rejects.toMatchObject({ code: "unsupported" });
+    for (const [apiKey, rememberKey] of [
+      ["test-key-2", true],
+      ["test-key-2", false],
+      ["", true],
+    ] as const)
+      await expect(
+        storage.save({ apiKey, model: "gpt", providerId: "openai" }, { rememberKey }),
+      ).rejects.toMatchObject({ code: "unsupported" });
+    await expect(vault.get("openai")).rejects.toMatchObject({ code: "unsupported" });
+    expect(await vault.list()).toEqual(["openai"]);
+  });
 });

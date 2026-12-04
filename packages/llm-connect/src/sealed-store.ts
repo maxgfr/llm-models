@@ -40,14 +40,29 @@ export interface SealedStoreOptions {
 export interface SealedStore {
   /** Whether IndexedDB, WebAssembly and a random source are there; without them nothing is stored. */
   readonly available: boolean;
-  /** The value, or null when absent, tampered with or sealed under a key that is gone. */
+  /**
+   * The value, or null when absent, tampered with or sealed under a key that is gone.
+   * Rejects with a {@link SealedStoreError} `unsupported` when the record or the key
+   * is of a format this version does not read (another version byte).
+   */
   get(name: string): Promise<string | null>;
-  /** Whether the value was stored (false: storage full, blocked or missing). Never stored in clear. */
+  /**
+   * Whether the value was stored (false: storage full, blocked or missing). Never stored in clear.
+   * Rejects with a {@link SealedStoreError} `unsupported`, writing nothing, when the
+   * record under `name` or the key is of another format: it is never overwritten.
+   */
   set(name: string, value: string): Promise<boolean>;
+  /** Remove the value, whatever its format. */
   delete(name: string): Promise<void>;
-  /** Seal without storing, for a copy kept elsewhere (sessionStorage…). Throws when unavailable. */
+  /**
+   * Seal without storing, for a copy kept elsewhere (sessionStorage…). Throws when unavailable,
+   * or a {@link SealedStoreError} `unsupported` when the stored key is of another format.
+   */
   seal(name: string, value: string): Promise<SealedRecord>;
-  /** Open a record from `seal`; null when it does not open. */
+  /**
+   * Open a record from `seal`; null when absent or it does not open. Rejects with a
+   * {@link SealedStoreError} `unsupported` for a record or key of another format.
+   */
   unseal(name: string, record: SealedRecord | undefined): Promise<string | null>;
   /** Remove every value and the key: whatever was sealed with it no longer opens. */
   destroy(): Promise<void>;
@@ -72,9 +87,51 @@ function keyOf(value: unknown): Uint8Array | undefined {
   return bytes.slice(1);
 }
 
+export type SealedStoreErrorCode =
+  /** A stored record or key of a format this version does not read (another version byte). */
+  "unsupported";
+
 /**
- * Whether `value` is a record of the current format. Anything else (an older
- * format, another version byte) is refused: `get` and `unseal` read it as null.
+ * A stored record this version cannot read, as opposed to one that is absent:
+ * the app can say so (a newer version of the app wrote it) instead of asking for
+ * the value again, and the store never overwrites it.
+ */
+export class SealedStoreError extends Error {
+  readonly code: SealedStoreErrorCode;
+  /** The version byte found. */
+  readonly version: number;
+  constructor(code: SealedStoreErrorCode, message: string, version: number) {
+    super(message);
+    this.name = "SealedStoreError";
+    this.code = code;
+    this.version = version;
+  }
+}
+
+/**
+ * The version byte of a stored value of another format: bytes whose first byte
+ * is not {@link SEALED_FORMAT_VERSION}. Null for absent or malformed values, and
+ * for the `{ iv, ciphertext }` objects of llm-connect 2.x, which stay read as
+ * absent (the form asks for the key again).
+ */
+function foreignVersion(value: unknown): number | null {
+  const bytes = toBytes(value);
+  return bytes && bytes.length > 0 && bytes[0] !== SEALED_FORMAT_VERSION
+    ? (bytes[0] as number)
+    : null;
+}
+
+/** Throws `unsupported` when `value` is a record or key of another format. */
+function refuseForeign(value: unknown, what: string): void {
+  const version = foreignVersion(value);
+  if (version === null) return;
+  throw new SealedStoreError("unsupported", `Unknown ${what} format version ${version}`, version);
+}
+
+/**
+ * Whether `value` is a record of the current format. `get` and `unseal` refuse
+ * another version byte with a {@link SealedStoreError} `unsupported`, and read
+ * anything else that is not a record as null.
  */
 export function isSealedRecord(value: unknown): value is SealedRecord {
   const bytes = toBytes(value);
@@ -137,6 +194,7 @@ export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
     const stored = keyOf(existing);
     if (stored) return stored;
     // A key record of another format is never replaced: its values would be lost silently
+    refuseForeign(existing, "key");
     if (existing !== undefined || !create) return undefined;
     const key = (await loadPqbox()).generateKey();
     const record = versioned(SEALED_FORMAT_VERSION, key);
@@ -172,7 +230,9 @@ export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
   }
 
   async function unseal(name: string, record: SealedRecord | undefined): Promise<string | null> {
-    if (!available || !isSealedRecord(record)) return null;
+    if (!available) return null;
+    refuseForeign(record, "sealed value");
+    if (!isSealedRecord(record)) return null;
     // A copy of this realm (IndexedDB may return bytes from another one)
     const bytes = toBytes(record) as Uint8Array;
     try {
@@ -187,10 +247,28 @@ export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
       } finally {
         key.fill(0);
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof SealedStoreError) throw error;
       // Tampered, copied under another name, or the key was cleared
       return null;
     }
+  }
+
+  /**
+   * Write `record` under `name` unless what is there is of another format, in
+   * one transaction so another tab cannot slip a record in between.
+   */
+  async function putUnlessForeign(name: string, record: SealedRecord): Promise<void> {
+    let foreign: unknown;
+    await withStore("readwrite", (s) => {
+      const existing = s.get(name);
+      existing.onsuccess = () => {
+        if (foreignVersion(existing.result) !== null) foreign = existing.result;
+        else s.put(record, name);
+      };
+      return existing;
+    });
+    if (foreign !== undefined) refuseForeign(foreign, "sealed value");
   }
 
   return {
@@ -201,7 +279,8 @@ export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
       if (!available) return null;
       try {
         return await unseal(name, await idbGet<SealedRecord>(name));
-      } catch {
+      } catch (error) {
+        if (error instanceof SealedStoreError) throw error;
         return null;
       }
     },
@@ -209,9 +288,10 @@ export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
       if (!available) return false;
       try {
         const record = await seal(name, value);
-        await withStore("readwrite", (s) => s.put(record, name));
+        await putUnlessForeign(name, record);
         return true;
-      } catch {
+      } catch (error) {
+        if (error instanceof SealedStoreError) throw error;
         return false;
       }
     },

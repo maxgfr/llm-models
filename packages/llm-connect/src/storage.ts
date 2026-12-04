@@ -5,8 +5,9 @@ export type StoredSettings<E extends object = object> = LlmSettings & E & { reme
 
 /**
  * Where settings are kept: {@link secureStorage} (encrypted key, recommended)
- * or {@link webStorage}. An app with its own scheme (migrations…) wraps one of
- * them in these few methods.
+ * or `vaultStorage` (behind a passphrase). An app with its own scheme
+ * (migrations…) wraps one of them in these few methods. `webStorage` is a
+ * deprecated source to migrate from.
  */
 export interface SettingsStorage<E extends object = object> {
   /** Settings that can call a model, or null. */
@@ -111,10 +112,16 @@ export function readPrefs<E extends object>(prefsKey: string): StoredSettings<E>
 
 /**
  * Preferences in localStorage; the API key in sessionStorage (forgotten with
- * the tab), or in localStorage when the user asks to remember it, in clear
- * text: prefer {@link secureStorage}, which encrypts it. Every access is
- * guarded, so a blocked storage degrades to settings that last for the page.
- * Fields beyond {@link LlmSettings} (a language…) are kept as they are.
+ * the tab), or in localStorage when the user asks to remember it, **in clear
+ * text**: any script of the origin, extension or copy of the browser profile
+ * reads it. Every access is guarded, so a blocked storage degrades to settings
+ * that last for the page. Fields beyond {@link LlmSettings} (a language…) are
+ * kept as they are.
+ *
+ * @deprecated Keeps API keys in clear text. Use it only as the source of a
+ * migration: `migrateToVault(webStorage(…), vaultStorage(…))`, or read it once
+ * and save through `secureStorage`, which encrypts the key. Kept for
+ * compatibility; it will be removed in the next major version.
  */
 export function webStorage<E extends object = object>({
   prefsKey,
