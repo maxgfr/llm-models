@@ -21,6 +21,7 @@ import {
   LABELS,
   loadPqbox,
   SEALED_FORMAT_VERSION,
+  toBytes,
   versioned,
 } from "./pqbox.js";
 
@@ -64,13 +65,11 @@ function hasStorage(): boolean {
   }
 }
 
-/** The stored key record: the version byte, then the 32-byte key. */
-function isKeyRecord(value: unknown): value is Uint8Array {
-  return (
-    value instanceof Uint8Array &&
-    value.length === 1 + KEY_BYTES &&
-    value[0] === SEALED_FORMAT_VERSION
-  );
+/** The 32-byte key of a stored key record (the version byte, then the key), or undefined. */
+function keyOf(value: unknown): Uint8Array | undefined {
+  const bytes = toBytes(value);
+  if (bytes?.length !== 1 + KEY_BYTES || bytes[0] !== SEALED_FORMAT_VERSION) return undefined;
+  return bytes.slice(1);
 }
 
 /**
@@ -78,10 +77,9 @@ function isKeyRecord(value: unknown): value is Uint8Array {
  * format, another version byte) is refused: `get` and `unseal` read it as null.
  */
 export function isSealedRecord(value: unknown): value is SealedRecord {
+  const bytes = toBytes(value);
   return (
-    value instanceof Uint8Array &&
-    value.length >= 1 + AEAD_OVERHEAD &&
-    value[0] === SEALED_FORMAT_VERSION
+    bytes !== undefined && bytes.length >= 1 + AEAD_OVERHEAD && bytes[0] === SEALED_FORMAT_VERSION
   );
 }
 
@@ -136,7 +134,8 @@ export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
   // Returns a copy the caller wipes.
   async function dataKey(create: boolean): Promise<Uint8Array | undefined> {
     const existing = await idbGet<unknown>(DATA_KEY_ID);
-    if (isKeyRecord(existing)) return existing.slice(1);
+    const stored = keyOf(existing);
+    if (stored) return stored;
     // A key record of another format is never replaced: its values would be lost silently
     if (existing !== undefined || !create) return undefined;
     const key = (await loadPqbox()).generateKey();
@@ -148,7 +147,8 @@ export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
     } catch (error) {
       key.fill(0);
       const winner = await idbGet<unknown>(DATA_KEY_ID).catch(() => undefined);
-      if (isKeyRecord(winner)) return winner.slice(1);
+      const won = keyOf(winner);
+      if (won) return won;
       throw error;
     } finally {
       record.fill(0);
@@ -173,12 +173,14 @@ export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
 
   async function unseal(name: string, record: SealedRecord | undefined): Promise<string | null> {
     if (!available || !isSealedRecord(record)) return null;
+    // A copy of this realm (IndexedDB may return bytes from another one)
+    const bytes = toBytes(record) as Uint8Array;
     try {
       const pqbox = await loadPqbox();
       const key = await dataKey(false);
       if (!key) return null;
       try {
-        const plain = pqbox.decrypt(key, record.subarray(1), { aad: aad(name) });
+        const plain = pqbox.decrypt(key, bytes.subarray(1), { aad: aad(name) });
         const value = new TextDecoder().decode(plain);
         plain.fill(0);
         return value;

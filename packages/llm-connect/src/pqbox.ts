@@ -75,6 +75,19 @@ export function versioned(version: number, ...parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
+/**
+ * `value` as a `Uint8Array` of this realm, or undefined when it is not one.
+ * IndexedDB may hand back bytes from another realm (jsdom with fake-indexeddb,
+ * other polyfills), which `instanceof Uint8Array` rejects: they are recognised
+ * by their tag and copied.
+ */
+export function toBytes(value: unknown): Uint8Array | undefined {
+  if (value instanceof Uint8Array) return value;
+  if (Object.prototype.toString.call(value) === "[object Uint8Array]")
+    return new Uint8Array(value as ArrayLike<number>);
+  return undefined;
+}
+
 let loading: Promise<Pqbox> | null = null;
 
 /** Whether this runtime can run pqbox: WebAssembly and a random source. */
