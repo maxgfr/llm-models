@@ -173,6 +173,12 @@ await store.save(); // no key needed
 - **Page setup**: webslm downloads from Hugging Face, so a CSP needs `https://huggingface.co
   https://*.hf.co` in `connect-src`, plus `'wasm-unsafe-eval'` in `script-src`. Its fastest CPU build needs a
   cross-origin isolated page (COOP/COEP headers); without it webslm picks a slower one.
+- **Apps without webslm**: llm-connect still imports `webslm/ai-sdk` on use, so a bundler sees it.
+  Vite builds with nothing to configure. `Bun.build` and Next.js (Turbopack) stop at the missing
+  package: mark it external (`external: ["webslm", "webslm/*"]` in `Bun.build`), or alias it to a
+  module that throws (`turbopack: { resolveAlias: { "webslm/ai-sdk": "./src/no-webslm.ts" } }`, a
+  file that exports `webslm` and `createWebslm` and throws). Picking webslm then fails with that
+  error; every other provider works.
 
 `webslmCatalogProvider()` and `searchWebslmModels(query)` give the same lists without the store.
 
