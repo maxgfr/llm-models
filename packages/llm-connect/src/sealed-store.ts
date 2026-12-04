@@ -1,31 +1,43 @@
 /**
- * Secrets sealed at rest with AES-GCM 256 under a non-extractable CryptoKey
- * kept in IndexedDB, with a fresh IV on every write and the secret's name
- * bound as additional data, so a record copied under another name does not
- * open. `secureStorage` keeps its API key here; an app keeps any other secret
- * (a sync token, a TURN password, a server key) the same way, without writing
- * its own crypto.
+ * Secrets sealed at rest with XChaCha20-Poly1305 (pqbox) under a random 256-bit
+ * key kept in IndexedDB, with a fresh 192-bit nonce on every write and the
+ * secret's name bound as additional data, so a record copied under another name
+ * does not open. `secureStorage` keeps its API key here; an app keeps any other
+ * secret (a sync token, a TURN password, a server key) the same way, without
+ * writing its own crypto.
  *
- * A dump of the browser's storage only yields opaque bytes. Script running on
- * the same origin can still have the browser decrypt: on an origin shared by
- * several sites (the project pages of a user.github.io) that includes every
- * one of them. Only a passphrase (see `createKeyVault`) protects against that.
+ * What it protects: a sealed copy kept outside IndexedDB (sessionStorage, an
+ * export) is opaque on its own. What it does not: the key lives in the same
+ * browser profile, so a copy of the whole profile holds both the key and the
+ * ciphertext, and script running on the same origin can read the key and
+ * decrypt. On an origin shared by several sites (the project pages of a
+ * user.github.io) that includes every one of them. Only a passphrase (see
+ * `createKeyVault`) protects against that.
  */
+import {
+  AEAD_OVERHEAD,
+  canUsePqbox,
+  ctx,
+  LABELS,
+  loadPqbox,
+  SEALED_FORMAT_VERSION,
+  versioned,
+} from "./pqbox.js";
 
-/** A sealed value as stored. Records without `v` were written before names were bound. */
-export interface SealedRecord {
-  v?: 2;
-  iv: Uint8Array<ArrayBuffer>;
-  ciphertext: ArrayBuffer;
-}
+/**
+ * A sealed value as stored: the format version byte ({@link SEALED_FORMAT_VERSION}),
+ * then one pqbox XChaCha20-Poly1305 ciphertext whose AAD is
+ * `ctx("llm-connect/v3/sealed-value", name)`.
+ */
+export type SealedRecord = Uint8Array;
 
 export interface SealedStoreOptions {
-  /** IndexedDB database holding the CryptoKey and the sealed values. Prefix it with the app. */
+  /** IndexedDB database holding the key and the sealed values. Prefix it with the app. */
   dbName: string;
 }
 
 export interface SealedStore {
-  /** Whether IndexedDB and WebCrypto are there; without them nothing is stored. */
+  /** Whether IndexedDB, WebAssembly and a random source are there; without them nothing is stored. */
   readonly available: boolean;
   /** The value, or null when absent, tampered with or sealed under a key that is gone. */
   get(name: string): Promise<string | null>;
@@ -36,31 +48,57 @@ export interface SealedStore {
   seal(name: string, value: string): Promise<SealedRecord>;
   /** Open a record from `seal`; null when it does not open. */
   unseal(name: string, record: SealedRecord | undefined): Promise<string | null>;
-  /** Remove every value and the CryptoKey: whatever was sealed with it no longer opens. */
+  /** Remove every value and the key: whatever was sealed with it no longer opens. */
   destroy(): Promise<void>;
 }
 
 const STORE = "kv";
-const CRYPTO_KEY_ID = "crypto-key";
+const DATA_KEY_ID = "data-key";
+const KEY_BYTES = 32;
 
-function hasCrypto(): boolean {
+function hasStorage(): boolean {
   try {
-    return !!globalThis.indexedDB && !!globalThis.crypto?.subtle;
+    return !!globalThis.indexedDB && canUsePqbox();
   } catch {
     return false;
   }
 }
 
-/** Raised by `seal` when there is no WebCrypto or IndexedDB to seal with. */
+/** The stored key record: the version byte, then the 32-byte key. */
+function isKeyRecord(value: unknown): value is Uint8Array {
+  return (
+    value instanceof Uint8Array &&
+    value.length === 1 + KEY_BYTES &&
+    value[0] === SEALED_FORMAT_VERSION
+  );
+}
+
+/**
+ * Whether `value` is a record of the current format. Anything else (an older
+ * format, another version byte) is refused: `get` and `unseal` read it as null.
+ */
+export function isSealedRecord(value: unknown): value is SealedRecord {
+  return (
+    value instanceof Uint8Array &&
+    value.length >= 1 + AEAD_OVERHEAD &&
+    value[0] === SEALED_FORMAT_VERSION
+  );
+}
+
+function aad(name: string): Uint8Array {
+  return ctx(LABELS.sealedValue, new TextEncoder().encode(name));
+}
+
+/** Raised by `seal` when there is no IndexedDB, WebAssembly or random source to seal with. */
 export class SealedStoreUnavailable extends Error {
   constructor() {
-    super("No IndexedDB or WebCrypto to seal secrets with");
+    super("No IndexedDB or WebAssembly to seal secrets with");
     this.name = "SealedStoreUnavailable";
   }
 }
 
 export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
-  const available = hasCrypto();
+  const available = hasStorage();
   const encoder = new TextEncoder();
 
   function openDb(): Promise<IDBDatabase> {
@@ -94,51 +132,61 @@ export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
   const idbGet = <T>(id: string) =>
     withStore<T | undefined>("readonly", (s) => s.get(id) as IDBRequest<T | undefined>);
 
-  async function readOrCreateKey(create: boolean): Promise<CryptoKey | undefined> {
-    const existing = await idbGet<CryptoKey>(CRYPTO_KEY_ID);
-    if (existing || !create) return existing;
-    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
-      "encrypt",
-      "decrypt",
-    ]);
+  // Read on each use, not cached: another tab may have destroyed it meanwhile.
+  // Returns a copy the caller wipes.
+  async function dataKey(create: boolean): Promise<Uint8Array | undefined> {
+    const existing = await idbGet<unknown>(DATA_KEY_ID);
+    if (isKeyRecord(existing)) return existing.slice(1);
+    // A key record of another format is never replaced: its values would be lost silently
+    if (existing !== undefined || !create) return undefined;
+    const key = (await loadPqbox()).generateKey();
+    const record = versioned(SEALED_FORMAT_VERSION, key);
     try {
       // add, not put: another tab creating its key at the same moment must not replace ours
-      await withStore("readwrite", (s) => s.add(key, CRYPTO_KEY_ID));
+      await withStore("readwrite", (s) => s.add(record, DATA_KEY_ID));
       return key;
     } catch (error) {
-      const winner = await idbGet<CryptoKey>(CRYPTO_KEY_ID).catch(() => undefined);
-      if (winner) return winner;
+      key.fill(0);
+      const winner = await idbGet<unknown>(DATA_KEY_ID).catch(() => undefined);
+      if (isKeyRecord(winner)) return winner.slice(1);
       throw error;
+    } finally {
+      record.fill(0);
     }
   }
 
-  // Read on each use, not cached: another tab may have destroyed it meanwhile
-  const cryptoKey = readOrCreateKey;
-
   async function seal(name: string, value: string): Promise<SealedRecord> {
     if (!available) throw new SealedStoreUnavailable();
-    const key = await cryptoKey(true);
+    const pqbox = await loadPqbox().catch(() => {
+      throw new SealedStoreUnavailable();
+    });
+    const key = await dataKey(true);
     if (!key) throw new SealedStoreUnavailable();
-    const iv = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(12)));
-    const ciphertext = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv, additionalData: encoder.encode(name) },
-      key,
-      encoder.encode(value),
-    );
-    return { v: 2, iv, ciphertext };
+    const plain = encoder.encode(value);
+    try {
+      return versioned(SEALED_FORMAT_VERSION, pqbox.encrypt(key, plain, { aad: aad(name) }));
+    } finally {
+      plain.fill(0);
+      key.fill(0);
+    }
   }
 
   async function unseal(name: string, record: SealedRecord | undefined): Promise<string | null> {
-    if (!available || !record?.iv || !record.ciphertext) return null;
+    if (!available || !isSealedRecord(record)) return null;
     try {
-      const key = await cryptoKey(false);
+      const pqbox = await loadPqbox();
+      const key = await dataKey(false);
       if (!key) return null;
-      const params: AesGcmParams = { name: "AES-GCM", iv: record.iv };
-      if (record.v === 2) params.additionalData = encoder.encode(name);
-      const plain = await crypto.subtle.decrypt(params, key, record.ciphertext);
-      return new TextDecoder().decode(plain);
+      try {
+        const plain = pqbox.decrypt(key, record.subarray(1), { aad: aad(name) });
+        const value = new TextDecoder().decode(plain);
+        plain.fill(0);
+        return value;
+      } finally {
+        key.fill(0);
+      }
     } catch {
-      // Tampered, copied under another name, or the CryptoKey was cleared
+      // Tampered, copied under another name, or the key was cleared
       return null;
     }
   }

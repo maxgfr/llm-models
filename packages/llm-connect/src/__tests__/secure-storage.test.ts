@@ -40,15 +40,18 @@ function dump(storage: Storage): string {
   return text;
 }
 
+/** The key record of the sealed store: the version byte, then 32 bytes. */
+function isDataKey(value: unknown): boolean {
+  return value instanceof Uint8Array && value.length === 33;
+}
+
 /** Whether the key appears in clear anywhere: Web Storage, or IndexedDB values and bytes. */
 async function leaks(): Promise<boolean> {
   if (dump(stores.local).includes(KEY) || dump(stores.session).includes(KEY)) return true;
   const decoder = new TextDecoder();
   for (const value of await readSecrets()) {
-    if (value instanceof CryptoKey) continue;
     if (JSON.stringify(value).includes(KEY)) return true;
-    const { ciphertext } = value as { ciphertext?: ArrayBuffer };
-    if (ciphertext && decoder.decode(ciphertext).includes(KEY)) return true;
+    if (value instanceof Uint8Array && decoder.decode(value).includes(KEY)) return true;
   }
   return false;
 }
@@ -60,7 +63,7 @@ beforeEach(() => {
 afterEach(() => stores.restore());
 
 describe("secureStorage", () => {
-  it("encrypts a remembered key into IndexedDB under a non-extractable key", async () => {
+  it("encrypts a remembered key into IndexedDB with XChaCha20-Poly1305 (pqbox)", async () => {
     await secureStorage(options).save(
       { apiKey: KEY, model: "claude", providerId: "anthropic", language: "fr" },
       { rememberKey: true },
@@ -74,9 +77,13 @@ describe("secureStorage", () => {
       rememberKey: true,
     });
     const secrets = await readSecrets();
-    const cryptoKey = secrets.find((value) => value instanceof CryptoKey) as CryptoKey;
-    expect(cryptoKey.extractable).toBe(false);
-    expect(cryptoKey.algorithm).toMatchObject({ name: "AES-GCM", length: 256 });
+    expect(secrets.filter(isDataKey)).toHaveLength(1);
+    const record = secrets.find((value) => !isDataKey(value)) as Uint8Array;
+    // The format version byte, then a pqbox ciphertext ("PQB", AEAD, XChaCha20-Poly1305)
+    expect(record[0]).toBe(3);
+    expect([...record.subarray(1, 4), record[5], record[6]]).toEqual([
+      0x50, 0x51, 0x42, 0x31, 0x01,
+    ]);
 
     // A reload: a new instance decrypts it
     expect(await secureStorage(options).load()).toEqual({
@@ -91,8 +98,9 @@ describe("secureStorage", () => {
   it("keeps a key for the tab encrypted in sessionStorage", async () => {
     await secureStorage(options).save({ apiKey: KEY, model: "m" }, { rememberKey: false });
     expect(await leaks()).toBe(false);
-    expect(stores.session.getItem("prefs-key")).toContain("ciphertext");
-    expect((await readSecrets()).filter((value) => !(value instanceof CryptoKey))).toEqual([]);
+    // The sealed record in base64: version byte 3 first
+    expect(atob(stores.session.getItem("prefs-key") ?? "").charCodeAt(0)).toBe(3);
+    expect((await readSecrets()).filter((value) => !isDataKey(value))).toEqual([]);
 
     // Reloading the tab keeps it
     expect((await secureStorage(options).load())?.apiKey).toBe(KEY);
@@ -103,7 +111,7 @@ describe("secureStorage", () => {
     expect(await reopened.loadDraft?.()).toMatchObject({ apiKey: "", model: "m" });
   });
 
-  it("uses a fresh IV on every save", async () => {
+  it("uses a fresh nonce on every save", async () => {
     const storage = secureStorage(options);
     await storage.save({ apiKey: KEY, model: "m" }, { rememberKey: false });
     const first = stores.session.getItem("prefs-key");
@@ -115,7 +123,7 @@ describe("secureStorage", () => {
     const storage = secureStorage(options);
     await storage.save({ apiKey: KEY, model: "m" }, { rememberKey: true });
     await storage.save({ apiKey: KEY, model: "m" }, { rememberKey: false });
-    expect((await readSecrets()).some((value) => !(value instanceof CryptoKey))).toBe(false);
+    expect((await readSecrets()).some((value) => !isDataKey(value))).toBe(false);
     expect(stores.session.getItem("prefs-key")).not.toBeNull();
     await storage.save({ apiKey: KEY, model: "m" }, { rememberKey: true });
     expect(stores.session.getItem("prefs-key")).toBeNull();
@@ -139,7 +147,7 @@ describe("secureStorage", () => {
     });
   });
 
-  it("clears the preferences, the ciphertext and the CryptoKey", async () => {
+  it("clears the preferences, the ciphertext and the encryption key", async () => {
     const storage = secureStorage(options);
     await storage.save({ apiKey: KEY, model: "m" }, { rememberKey: true });
     await storage.save({ apiKey: KEY, model: "m" }, { rememberKey: false });
@@ -151,7 +159,19 @@ describe("secureStorage", () => {
 
   it("asks for the key again when the ciphertext cannot be decrypted", async () => {
     await secureStorage(options).save({ apiKey: KEY, model: "m" }, { rememberKey: false });
-    stores.session.setItem("prefs-key", JSON.stringify({ iv: "AAAA", ciphertext: "AAAA" }));
+    const bytes = Uint8Array.from(atob(stores.session.getItem("prefs-key") ?? ""), (c) =>
+      c.charCodeAt(0),
+    );
+    bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 1;
+    stores.session.setItem("prefs-key", btoa(String.fromCharCode(...bytes)));
+    expect(await secureStorage(options).loadDraft?.()).toMatchObject({ apiKey: "" });
+    // Another version byte is refused
+    bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 1;
+    bytes[0] = 2;
+    stores.session.setItem("prefs-key", btoa(String.fromCharCode(...bytes)));
+    expect(await secureStorage(options).loadDraft?.()).toMatchObject({ apiKey: "" });
+    // The JSON format of llm-connect 2.11 (AES-GCM) is not read
+    stores.session.setItem("prefs-key", JSON.stringify({ v: 2, iv: "AAAA", ciphertext: "AAAA" }));
     expect(await secureStorage(options).loadDraft?.()).toMatchObject({ apiKey: "" });
   });
 

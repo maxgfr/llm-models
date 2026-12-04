@@ -178,7 +178,7 @@ describe("migrateToVault", () => {
     expect(await migrateToVault(from, to)).toBe(false);
   });
 
-  it("moves a key from secureStorage and erases its ciphertext and CryptoKey", async () => {
+  it("moves a key from secureStorage and erases its ciphertext and encryption key", async () => {
     const from = secureStorage({ prefsKey: "old-prefs", dbName: "old-secrets" });
     await from.save(
       { apiKey: "test-key-2", model: "claude", providerId: "anthropic" },

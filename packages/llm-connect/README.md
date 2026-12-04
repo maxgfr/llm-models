@@ -16,9 +16,10 @@ browser.
   then run on WebGPU or WebAssembly. Its connection test is the download, with progress.
 - **The catalog comes from [llm-models](https://github.com/maxgfr/llm-models/tree/main/packages/llm-models)**, built live in the browser
   (`liveCatalog`) with a static `models.json` as fallback, and a recommended model per provider.
-- **The key never sits in clear text**: `secureStorage` encrypts it with AES-GCM under a
-  non-extractable key, `createKeyVault` keeps the keys of several providers behind a passphrase,
-  and a custom endpoint must be https (plain http only on this machine).
+- **The key never sits in clear text**: `secureStorage` encrypts it with XChaCha20-Poly1305,
+  `createKeyVault` keeps the keys of several providers behind a passphrase (key derived with
+  Argon2id), all through [pqbox](https://github.com/maxgfr/pqbox), and a custom endpoint must be
+  https (plain http only on this machine).
 - **Each provider's request rules**: reasoning effort per provider and model, what each model
   accepts (sampling, prefill, tools, web search), Claude's adaptive thinking, stateless OpenAI
   Responses calls, headers that pass a browser's CORS preflight, and errors classified without
@@ -423,15 +424,24 @@ these requests and for `fallbackUrl`.
 `secureStorage({ prefsKey, dbName, sessionKey? })` (recommended):
 
 - preferences, without the key, in `localStorage` (JSON under `prefsKey`);
-- the key encrypted with AES-GCM 256 under a non-extractable `CryptoKey` kept in IndexedDB
-  (`dbName`), with a fresh IV on every save. A remembered key's ciphertext goes to IndexedDB;
-  otherwise to `sessionStorage`, so it survives a reload and goes away with the tab;
-- without IndexedDB or WebCrypto (some private modes), the key lasts for the page, in memory;
-- `clear()` removes the preferences, the ciphertext and the `CryptoKey`.
+- the key encrypted with XChaCha20-Poly1305 ([pqbox](https://github.com/maxgfr/pqbox)) under a
+  random 256-bit key kept in IndexedDB (`dbName`), with a fresh 192-bit nonce on every save. A
+  remembered key's ciphertext goes to IndexedDB; otherwise to `sessionStorage`, so it survives a
+  reload and goes away with the tab;
+- without IndexedDB or WebAssembly (some private modes, or a Content-Security-Policy without
+  `'wasm-unsafe-eval'`), the key lasts for the page, in memory;
+- `clear()` removes the preferences, the ciphertext and the encryption key.
+- a key saved by llm-connect 2.11 or earlier (AES-GCM) is not read: the form asks for it again.
 
-A dump of cookies, `localStorage`, `sessionStorage` and IndexedDB never shows the key. Script
-running in the page (an XSS) can still have the browser decrypt it: a strict
-Content-Security-Policy is what protects against that.
+The key never appears in clear in cookies, `localStorage`, `sessionStorage` or IndexedDB, and a
+copy of `sessionStorage` alone is opaque. The encryption key sits in the same browser profile,
+though: script running in the page (an XSS) can read it and decrypt, and so can whoever copies the
+whole profile. A strict Content-Security-Policy protects against the first, a passphrase (the
+[key vault](#key-vault)) against both.
+
+pqbox is imported on first use (its WebAssembly module, embedded in the package, is about 0.5 MB):
+an app that never stores a secret does not load it. Pages with a Content-Security-Policy need
+`'wasm-unsafe-eval'` in `script-src`.
 
 `webStorage({ prefsKey, apiKeyKey })` keeps the key in clear text, in `sessionStorage` or in
 `localStorage` when remembered; it stays for compatibility. Any other scheme fits the
@@ -455,17 +465,17 @@ const token = await secrets.get("github-token"); // null when absent or no longe
 await secrets.delete("github-token");
 ```
 
-- AES-GCM 256 under a non-extractable `CryptoKey` kept in the IndexedDB database `dbName`, a fresh IV
-  on every write, and the name bound as additional data: a record copied under another name does
-  not open.
+- XChaCha20-Poly1305 (pqbox) under a random 256-bit key kept in the IndexedDB database `dbName`, a
+  fresh 192-bit nonce on every write, and the name bound as additional data: a record copied under
+  another name does not open.
 - `set` resolves to whether the value was stored (false: storage full, blocked, or no
-  IndexedDB/WebCrypto); a value is never written in clear.
+  IndexedDB/WebAssembly); a value is never written in clear.
 - `seal(name, value)` / `unseal(name, record)` seal without storing, for a copy kept elsewhere
   (`secureStorage` keeps a tab-only key in `sessionStorage` this way). `destroy()` removes every
   value and the key.
-- The same limit as `secureStorage`: script on the same origin can still have the browser decrypt.
+- The same limit as `secureStorage`: script on the same origin can read the key and decrypt.
   Prefix `dbName` with the app on a shared origin, and use the vault where a passphrase is acceptable.
-- `llm-connect/sealed-store` exports it alone, with no import of its own: an app that only seals a
+- `llm-connect/sealed-store` exports it alone, importing only pqbox: an app that only seals a
   secret does not bundle the AI SDK or install its peer dependencies.
 
 ```ts
@@ -476,16 +486,16 @@ import { sealedStore } from "llm-connect/sealed-store";
 
 | | `webStorage` | `secureStorage` | `vaultStorage` + `createKeyVault` |
 |-|-|-|-|
-| Key at rest | In clear | AES-GCM under a non-extractable key of the browser | AES-GCM under a vault key wrapped by the passphrase |
+| Key at rest | In clear | XChaCha20-Poly1305 under a random key stored next to it | XChaCha20-Poly1305 under a vault key wrapped by a key derived from the passphrase (Argon2id) |
 | Keys | One | One | One per provider (any name) |
 | The user types | Nothing | Nothing | A passphrase on each load (unless remembered on the device) |
-| Copy of the browser profile (backup, stolen disk, forensic dump) | Reads the key | Gets ciphertext, and the key that decrypts it is in the same profile: protected only as far as the browser protects its non-extractable keys | Gets ciphertext; has to guess the passphrase, at the cost of the KDF per guess |
-| Script in the page (XSS, a compromised dependency) | Reads the key | Has the browser decrypt it at any time | Reads keys only while the vault is unlocked; nothing while locked |
+| Copy of the browser profile (backup, stolen disk, forensic dump) | Reads the key | Reads the key: the encryption key is in the same profile | Gets ciphertext; has to guess the passphrase, at the cost of one Argon2id derivation (64 MiB) per guess |
+| Script in the page (XSS, a compromised dependency) | Reads the key | Reads the encryption key and decrypts at any time | Reads keys only while the vault is unlocked; nothing while locked |
 | A browser extension or the OS | Reads the key | Reads the key | Reads the key while unlocked, or captures the passphrase |
 
 - `webStorage`: an app that already stores keys this way, or keys with no value (a local server).
-- `secureStorage`: the default. No prompt, and nothing readable in a dump of the storage, but a
-  script running in the page can still use the key.
+- `secureStorage`: the default. No prompt and never in clear, but whoever reads the whole profile,
+  or a script running in the page, can still decrypt the key.
 - The vault: keys worth a prompt (paid accounts, several providers), shared or unmanaged devices,
   and apps where a script loaded later should not be able to read keys at any time. It does not
   protect against a script that runs while the vault is unlocked, or that shows a fake passphrase
@@ -518,7 +528,7 @@ read yet), `empty` (no vault: `create`), `locked` (`unlock`), `unlocked`.
 | `load()` | Read storage once, and unlock with the device key when one is remembered; the other methods call it |
 | `create(passphrase, { rememberOnDevice? })` | A new vault, unlocked; `exists` when there is one |
 | `unlock(passphrase, { rememberOnDevice? })` | `wrong-passphrase` on a wrong one, and the vault stays locked |
-| `lock()` | Drop the vault key from memory; reads that were in flight fail with `locked` |
+| `lock()` | Wipe the vault key from memory; reads that were in flight fail with `locked` |
 | `touch()` | Restart the `autoLockMs` timer (user activity); every read and write also does |
 | `changePassphrase(old, new)` | Rewrap the vault key under the new passphrase; secrets are not re-encrypted |
 | `get(name)`, `set(name, secret)` | Need the vault unlocked (`locked` otherwise) |
@@ -527,62 +537,59 @@ read yet), `empty` (no vault: `create`), `locked` (`unlock`), `unlocked`.
 | `reset()` (alias `destroy()`) | Delete the vault and every secret, without the passphrase |
 
 Errors are `KeyVaultError`s with a `code`: `no-vault`, `exists`, `locked`, `wrong-passphrase`,
-`invalid-input` (an empty passphrase or name), `tampered`, `unsupported` (an unknown format or
-KDF, or parameters out of bounds) or `storage` (IndexedDB refused a write).
+`invalid-input` (an empty passphrase or name), `tampered`, `unsupported` (a stored format this
+version does not read: another version byte, or a vault of llm-connect 2.11 and earlier) or
+`storage` (IndexedDB refused a write).
 
 **A lost passphrase cannot be recovered.** Nothing else unwraps the vault key, so the secrets are
 gone with it. `reset()` is the only way out: it works while locked, asks for no passphrase, and
-deletes the wrapped vault key, its salt and KDF parameters, the device copy and every secret from
+deletes the wrapped vault key, its salt, the device copy and every secret from
 IndexedDB, then returns the vault to `empty`. It cannot be undone. Other databases are not touched.
 
-How it is built (WebCrypto only, no dependency):
+How it is built (every operation through [pqbox](https://github.com/maxgfr/pqbox), no hand-written
+cryptography):
 
-- **Secrets**: each one is encrypted with AES-GCM 256 under a random 256-bit vault key, with a fresh
-  12-byte IV on every write. The additional data binds the record to the format version
-  (`llm-connect-vault/1`), the vault id (16 random bytes) and its name, so a record that is edited,
-  moved to another name or copied from another vault fails to decrypt (`tampered`).
-- **Passphrase**: normalised to NFKC, then PBKDF2-HMAC-SHA256 with 600 000 iterations (OWASP's
-  recommendation) and a random 16-byte salt. HKDF-SHA256 turns the output into an AES-GCM key that
-  wraps the vault key and an HMAC key whose tag over the vault id tells a wrong passphrase
-  (`wrong-passphrase`) from tampering (`tampered`). The KDF, its parameters and the salt are
-  stored with the vault, so later versions can change the defaults; a stored iteration count
-  outside 100 000 to 10 000 000 is refused before anything is derived.
-- **Your own KDF**: pass `kdf` to use Argon2id or another function without llm-connect depending
-  on it. New and changed passphrases use it; a vault wrapped with PBKDF2 still opens, and is
-  rewrapped with the configured KDF on its next unlock.
+- **Secrets**: each one is encrypted with XChaCha20-Poly1305 under a random 256-bit vault key, with
+  a fresh 192-bit nonce on every write. The additional data,
+  `ctx("llm-connect/v2/vault-record", vault id, name)`, binds the record to the format version, the
+  vault (16 random bytes) and its name, so a record that is edited, moved to another name or
+  copied from another vault fails to decrypt (`tampered`).
+- **Passphrase**: normalised to NFKC, then Argon2id with a random 16-byte salt and pqbox's default
+  costs (64 MiB, 3 passes, 1 lane, a 32-byte key). The costs are constants of the format version
+  (`VAULT_ARGON2ID`), never read from storage, so stored data cannot ask for weaker or ruinous
+  costs; raising them is a new format version. HKDF-SHA256 expands the output into a key that wraps
+  the vault key (XChaCha20-Poly1305) and an HMAC-SHA256 key whose tag tells a wrong passphrase
+  (`wrong-passphrase`) from tampering (`tampered`). pqbox runs Argon2id synchronously in
+  WebAssembly, so `create`, `unlock` and `changePassphrase` hold the page for a fraction of a second
+  to about a second.
+- **Formats**: every stored record starts with a version byte (`VAULT_FORMAT_VERSION`, 2), and any
+  other version is refused (`unsupported`), never guessed. Vaults written by llm-connect 2.11 and
+  earlier (AES-GCM, PBKDF2) are refused the same way: `reset()` and create a new one.
 
-  ```ts
-  import { argon2id } from "hash-wasm";
-
-  const vault = createKeyVault({
-    dbName: "my-app-vault",
-    kdf: {
-      id: "argon2id",
-      params: { m: 65536, t: 3, p: 1 },
-      derive: (password, salt, { m, t, p }) =>
-        argon2id({
-          password,
-          salt,
-          memorySize: Number(m),
-          iterations: Number(t),
-          parallelism: Number(p),
-          hashLength: 32,
-          outputType: "binary",
-        }),
-    },
-  });
+  ```text
+  header = 0x02 ‖ vault id (16) ‖ salt (16) ‖ check (32) ‖ wrapped vault key (pqbox AEAD, 78)
+  secret = 0x02 ‖ pqbox AEAD of the secret, AAD ctx("llm-connect/v2/vault-record", id, name)
+  device = 0x02 ‖ device key (32) ‖ pqbox AEAD of the vault key, AAD ctx("llm-connect/v2/device-wrap", id)
   ```
 
-- **In memory**: only the vault key while unlocked, as a non-extractable `CryptoKey`. Secrets are
-  decrypted on each `get` and not cached.
-- **`rememberOnDevice: true`** also wraps the vault key with a non-extractable `CryptoKey` kept in
+- **In memory**: only the vault key while unlocked, wiped (zeroed) on `lock()`. Secrets are
+  decrypted on each `get` and not cached. JavaScript cannot guarantee that no other copy remains
+  in the heap.
+- **`rememberOnDevice: true`** also wraps the vault key with a random device key stored in
   IndexedDB, so the vault unlocks itself on the next load. This is a convenience: it gives up the
-  protection against same-origin script, which can again use the keys at any time, exactly as with
-  `secureStorage`. A copy of the browser profile still only yields ciphertext. `lock()` holds for
-  the page; `forgetDevice()` or `unlock(passphrase, { rememberOnDevice: false })` removes the copy.
+  protection of the passphrase, against same-origin script and against a copy of the browser
+  profile, exactly as with `secureStorage`. `lock()` holds for the page; `forgetDevice()` or
+  `unlock(passphrase, { rememberOnDevice: false })` removes the copy.
 - **Fallbacks**: without IndexedDB (some private modes) the vault works in memory for the page
-  (`vault.persistent` is false); without WebCrypto (an insecure context) secrets are kept in memory
-  unencrypted and `lock()` forgets them, as `secureStorage` keeps its key for the page.
+  (`vault.persistent` is false); without WebAssembly (a Content-Security-Policy without
+  `'wasm-unsafe-eval'`) secrets are kept in memory unencrypted and `lock()` forgets them, as
+  `secureStorage` keeps its key for the page.
+
+The encryption is symmetric with 256-bit keys, which is considered resistant to quantum
+computers; nothing here is a key exchange.
+
+`create` also asks the browser to keep the site's storage (`navigator.storage.persist()`), so the
+vault is not evicted under storage pressure; browsers may decline.
 
 `vaultStorage` stores the key of the saved settings under `keyName(settings)` (the provider id, or
 `"custom"` for a custom endpoint), so each provider keeps its own; preferences go to `localStorage`
@@ -594,7 +601,7 @@ provider, read `vault.get(providerId)` and pass it to `store.setApiKey`.
 
 `migrateToVault(from, to)` moves saved settings from `secureStorage` or `webStorage` to a
 `vaultStorage`: the key is written to the (unlocked) vault first, then `from.clear()` erases the old
-copy (and `secureStorage`'s `CryptoKey`), then the preferences are written again. It resolves to
+copy (and `secureStorage`'s encryption key), then the preferences are written again. It resolves to
 whether a key moved.
 
 ```ts
@@ -620,6 +627,36 @@ endpoint **with a model name** (local servers need no key).
   `localStorage`, IndexedDB and quota, and any of them can run the code that decrypts a
   `secureStorage` key. Give each app its own origin (a custom subdomain) when keys matter; on a
   shared one, prefix `prefsKey`/`dbName` with the app, and prefer the vault for remembered keys.
+
+### Cryptography
+
+Every cryptographic operation of llm-connect goes through [pqbox](https://github.com/maxgfr/pqbox)
+(`^1.2.0`), following its [integration guide](https://github.com/maxgfr/pqbox/blob/main/docs/INTEGRATION.md).
+The labels, format versions and Argon2id costs are constants of `src/pqbox.ts`, exported as
+`LABELS`, `SEALED_FORMAT_VERSION`, `VAULT_FORMAT_VERSION` and `VAULT_ARGON2ID`:
+
+| Label | Use |
+|-|-|
+| `llm-connect/v3/sealed-value` | AAD of a `sealedStore` value (field: its name) |
+| `llm-connect/v2/vault-record` | AAD of a vault secret (fields: vault id, name) |
+| `llm-connect/v2/dek-wrap` | AAD of the vault key wrapped under the passphrase key (field: vault id) |
+| `llm-connect/v2/device-wrap` | AAD of the vault key wrapped under the device key (field: vault id) |
+| `llm-connect/v2/wrap-key` | HKDF-SHA256 `info` of the wrapping key |
+| `llm-connect/v2/check-key` | HKDF-SHA256 `info` of the passphrase-check key |
+| `llm-connect/v2/passphrase-check` | HMAC-SHA256 input of the passphrase check (field: vault id) |
+
+Each AAD and MAC input is pqbox's `ctx(label, fields…)` encoding. A `sealedStore` value is
+`0x03 ‖ pqbox AEAD`, its key record `0x03 ‖ 32-byte key`.
+
+What stays outside pqbox:
+
+- **TLS** (HTTPS to the providers and to the catalog): imposed by the transport, done by the
+  browser or the runtime.
+- **Provider authentication** (API keys in `Authorization` / `x-api-key` headers): the providers'
+  protocols; the key is stored with pqbox as above.
+- **Argon2id on the page's thread**: pqbox's integration guide asks for the derivation off the UI
+  thread. llm-connect is a library without a bundler step of its own, so it runs it in the calling
+  thread; an app that cannot afford the pause can create the vault inside a worker.
 
 ### Response language
 
