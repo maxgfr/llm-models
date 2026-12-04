@@ -517,6 +517,8 @@ describe("stopReasonOf", () => {
     expect(stopReasonOf("openai", "content-filter", "content_filter")).toBe("content-filter");
     expect(stopReasonOf("openai", "stop")).toBe("end");
     expect(stopReasonOf("openai", "other", "weird")).toBe("other");
+    expect(stopReasonOf("openai", "interrupted")).toBe("truncated");
+    expect(stopReasonOf("mistral", "other")).toBe("truncated");
     expect(refusalOf(undefined)).toBeNull();
   });
 });

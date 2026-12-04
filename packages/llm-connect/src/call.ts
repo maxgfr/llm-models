@@ -311,8 +311,9 @@ export type StopReason =
 
 /**
  * The stop reason of a step or a response, from the AI SDK's `finishReason` and
- * `rawFinishReason`. Every SDK package starts from `other` with no raw reason and replaces it on
- * the provider's finish event, so that pair means the stream was cut.
+ * `rawFinishReason`. A cut stream is `interrupted` in the SDK packages that report it; the others
+ * start from `other` with no raw reason and replace it on the provider's finish event, so that
+ * pair means the stream was cut too.
  */
 export function stopReasonOf(
   kind: string,
@@ -330,6 +331,8 @@ export function stopReasonOf(
       return "tool-calls";
     case "content-filter":
       return "content-filter";
+    case "interrupted":
+      return "truncated";
     case "other":
       return rawFinishReason === undefined ? "truncated" : "other";
     default:

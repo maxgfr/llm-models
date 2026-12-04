@@ -209,11 +209,14 @@ export async function checkVideo(
     return { status: "error", message: scrubSecret(result.error, settings.apiKey) };
   const cost = (result.providerMetadata?.[settings.provider] as { cost?: unknown } | undefined)
     ?.cost;
-  const videos: VideoOutput[] = result.videos.map((v) => {
-    if (v.type === "url") return keyedUrl(settings, v.url, v.mediaType);
+  // An "uploaded" video went to caller-managed storage: it carries neither a
+  // URL nor bytes to hand back, so it is skipped (as the AI SDK does).
+  const videos: VideoOutput[] = result.videos.flatMap((v): VideoOutput[] => {
+    if (v.type === "uploaded") return [];
+    if (v.type === "url") return [keyedUrl(settings, v.url, v.mediaType)];
     const data =
       v.type === "base64" ? Uint8Array.from(atob(v.data), (c) => c.charCodeAt(0)) : v.data;
-    return { data, mediaType: v.mediaType };
+    return [{ data, mediaType: v.mediaType }];
   });
   return { status: "completed", videos, ...(typeof cost === "number" ? { costUsd: cost } : {}) };
 }
