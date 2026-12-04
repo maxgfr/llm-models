@@ -19,6 +19,7 @@ import {
   LABELS,
   loadPqbox,
   type Pqbox,
+  toBytes,
   VAULT_ARGON2ID,
   VAULT_FORMAT_VERSION,
   versioned,
@@ -173,15 +174,17 @@ function checkName(name: string): void {
 }
 
 /**
- * Checks the version byte of a stored blob: `unsupported` for any other version
- * (llm-connect 2.11's objects included), `tampered` when it is not a blob at all.
+ * A stored blob of the current format, as bytes of this realm: `unsupported`
+ * for any other version byte (llm-connect 2.11's objects included), `tampered`
+ * when it is not a blob at all.
  */
-function checkVersion(value: unknown, what: string): asserts value is Bytes {
-  if (value instanceof Uint8Array) {
-    if (value.length === 0) throw new KeyVaultError("tampered", `Empty ${what}`);
-    if (value[0] !== VAULT_FORMAT_VERSION)
-      throw new KeyVaultError("unsupported", `Unknown ${what} format version ${value[0]}`);
-    return;
+function readBlob(value: unknown, what: string): Bytes {
+  const bytes = toBytes(value);
+  if (bytes) {
+    if (bytes.length === 0) throw new KeyVaultError("tampered", `Empty ${what}`);
+    if (bytes[0] !== VAULT_FORMAT_VERSION)
+      throw new KeyVaultError("unsupported", `Unknown ${what} format version ${bytes[0]}`);
+    return bytes;
   }
   if (
     value &&
@@ -197,8 +200,8 @@ function checkVersion(value: unknown, what: string): asserts value is Bytes {
   throw new KeyVaultError("tampered", `Malformed ${what}`);
 }
 
-function parseHeader(value: unknown): VaultHeader {
-  checkVersion(value, "vault header");
+function parseHeader(stored: unknown): VaultHeader {
+  const value = readBlob(stored, "vault header");
   if (value.length !== HEADER_BYTES) throw new KeyVaultError("tampered", "Malformed vault header");
   const at = (start: number, length: number) => value.slice(start, start + length);
   const salt = 1 + ID_BYTES;
@@ -491,10 +494,10 @@ export function createKeyVault({ dbName, autoLockMs }: KeyVaultOptions): KeyVaul
   }
 
   async function unlockWithDevice(pq: Pqbox, stored: VaultHeader): Promise<void> {
-    const record = await backend?.get(META, DEVICE_ID);
-    if (record === undefined) return;
+    const device = await backend?.get(META, DEVICE_ID);
+    if (device === undefined) return;
     try {
-      checkVersion(record, "device record");
+      const record = readBlob(device, "device record");
       if (record.length !== DEVICE_BYTES) return;
       const key = record.slice(1, 1 + KEY_BYTES);
       try {
@@ -699,9 +702,9 @@ export function createKeyVault({ dbName, autoLockMs }: KeyVaultOptions): KeyVaul
         return plain.get(name) ?? null;
       }
       const { pq, id, at } = await unlocked();
-      const record = await (backend as Backend).get(SECRETS, name);
-      if (record === undefined) return null;
-      checkVersion(record, `record ${name}`);
+      const stored = await (backend as Backend).get(SECRETS, name);
+      if (stored === undefined) return null;
+      const record = readBlob(stored, `record ${name}`);
       if (record.length < 1 + AEAD_OVERHEAD)
         throw new KeyVaultError("tampered", `Malformed record ${name}`);
       const plainBytes = open(
