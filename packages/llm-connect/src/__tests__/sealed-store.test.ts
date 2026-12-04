@@ -6,6 +6,7 @@ import { ctx } from "../pqbox.js";
 import {
   isSealedRecord,
   type SealedRecord,
+  SealedStoreError,
   SealedStoreUnavailable,
   sealedStore,
 } from "../sealed-store.js";
@@ -113,7 +114,7 @@ describe("sealedStore", () => {
     expect(await store.get("token")).toBeNull();
   });
 
-  it("refuses records of llm-connect 2.11 and earlier (AES-GCM), and any other version", async () => {
+  it("reads records of llm-connect 2.11 and earlier (AES-GCM) as absent, and refuses any other version", async () => {
     const store = sealedStore({ dbName: "app-secrets" });
     const record = await store.seal("token", SECRET);
     // 2.11 stored { v: 2, iv, ciphertext } and before that { iv, ciphertext }
@@ -123,14 +124,40 @@ describe("sealedStore", () => {
     await write("app-secrets", "token", { iv, ciphertext: new ArrayBuffer(32) });
     expect(await store.get("token")).toBeNull();
     expect(await store.unseal("token", { iv } as never)).toBeNull();
-    // The same ciphertext under another version byte is refused, not tried
+    // The same ciphertext under another version byte is refused with a typed error, not tried
     for (const version of [0, 2, 4, 255]) {
       const other = new Uint8Array(record);
       other[0] = version;
       expect(isSealedRecord(other)).toBe(false);
-      expect(await store.unseal("token", other)).toBeNull();
+      const error = await store.unseal("token", other).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(SealedStoreError);
+      expect(error).toMatchObject({ code: "unsupported", version });
     }
     expect(await store.unseal("token", record)).toBe(SECRET);
+  });
+
+  it("refuses a stored value of another version instead of reading it as absent, and never overwrites it", async () => {
+    const store = sealedStore({ dbName: "app-secrets" });
+    await store.set("token", SECRET);
+    const future = new Uint8Array((await readAll("app-secrets")).get("token") as Uint8Array);
+    future[0] = 4;
+    await write("app-secrets", "token", future);
+
+    await expect(store.get("token")).rejects.toMatchObject({
+      name: "SealedStoreError",
+      code: "unsupported",
+      version: 4,
+    });
+    await expect(store.set("token", "another-secret")).rejects.toMatchObject({
+      code: "unsupported",
+    });
+    expect((await readAll("app-secrets")).get("token")).toEqual(future);
+    // Other names are untouched, and an explicit delete still removes it
+    expect(await store.set("other", SECRET)).toBe(true);
+    expect(await store.get("other")).toBe(SECRET);
+    await store.delete("token");
+    expect(await store.get("token")).toBeNull();
+    expect(await store.set("token", SECRET)).toBe(true);
   });
 
   it("refuses a key record of another format and does not replace it", async () => {
@@ -140,9 +167,11 @@ describe("sealedStore", () => {
     const other = new Uint8Array(key);
     other[0] = 9;
     await write("app-secrets", "data-key", other);
-    expect(await store.get("warm-up")).toBeNull();
-    expect(await store.set("token", SECRET)).toBe(false);
+    await expect(store.get("warm-up")).rejects.toMatchObject({ code: "unsupported", version: 9 });
+    await expect(store.set("token", SECRET)).rejects.toBeInstanceOf(SealedStoreError);
+    await expect(store.seal("token", SECRET)).rejects.toMatchObject({ code: "unsupported" });
     expect((await readAll("app-secrets")).get("data-key")).toEqual(other);
+    expect((await readAll("app-secrets")).has("token")).toBe(false);
   });
 
   it("reads a tampered value, or one sealed under a destroyed key, as missing", async () => {

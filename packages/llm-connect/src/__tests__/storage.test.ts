@@ -108,3 +108,21 @@ describe("webStorage", () => {
     expect(await storage.save({ apiKey: "", model: "m" }, { rememberKey: false })).toBe(false);
   });
 });
+
+describe("webStorage deprecation", () => {
+  it("is marked @deprecated in its declaration, pointing to a migration", async () => {
+    const source = await Bun.file(new URL("../storage.ts", import.meta.url)).text();
+    const declaration = source.indexOf("export function webStorage");
+    const doc = source.slice(source.lastIndexOf("/**", declaration), declaration);
+    expect(doc).toContain("@deprecated");
+    expect(doc).toContain("migrateToVault");
+    expect(doc).toContain("in clear");
+  });
+
+  it("still works as a migration source", async () => {
+    await storage.save({ apiKey: "test-key-1", model: "gpt" }, { rememberKey: true });
+    expect((await storage.loadDraft?.())?.apiKey).toBe("test-key-1");
+    await storage.clear();
+    expect(stores.local.getItem("key")).toBeNull();
+  });
+});

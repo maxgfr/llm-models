@@ -46,7 +46,9 @@
     },
     "./package.json": "./package.json"
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "./build/argon2-worker.js"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/maxgfr/llm-models.git",

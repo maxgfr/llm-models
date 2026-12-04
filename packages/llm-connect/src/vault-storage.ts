@@ -17,6 +17,16 @@ export interface VaultStorageOptions {
   keyName?: (settings: Partial<LlmSettings>) => string;
 }
 
+/** The vault and key naming behind each `vaultStorage`, so `migrateToVault` can check where a key landed. */
+const vaultOf = new WeakMap<
+  object,
+  { vault: KeyVault; keyName: (settings: Partial<LlmSettings>) => string }
+>();
+
+function isUnsupported(error: unknown): boolean {
+  return error instanceof KeyVaultError && error.code === "unsupported";
+}
+
 /** The provider id, or "custom" for a custom endpoint; "openai" when neither is set. */
 export function defaultKeyName(settings: Partial<LlmSettings>): string {
   if (settings.customEndpoint) return "custom";
@@ -32,6 +42,8 @@ export function defaultKeyName(settings: Partial<LlmSettings>): string {
  * provider, `loadDraft()` the preferences), and saving a key throws a
  * `KeyVaultError` with the code `locked`: unlock first. A key saved with
  * `rememberKey: false` stays in memory for the page and is forgotten on lock.
+ * A key stored in a format this version does not read rejects with the code
+ * `unsupported`, on load and on save, and is never overwritten.
  */
 export function vaultStorage<E extends object = object>({
   vault,
@@ -51,7 +63,9 @@ export function vaultStorage<E extends object = object>({
     if (vault.isLocked) return "";
     try {
       return (await vault.get(name)) ?? "";
-    } catch {
+    } catch (error) {
+      // Another format: say so rather than ask for a key that would replace it
+      if (isUnsupported(error)) throw error;
       // Tampered or locked meanwhile: ask for the key again
       return "";
     }
@@ -63,7 +77,7 @@ export function vaultStorage<E extends object = object>({
     return { ...prefs, apiKey: await readKey(keyName(prefs)) };
   }
 
-  return {
+  const storage: SettingsStorage<E> = {
     loadDraft,
     async load() {
       const draft = await loadDraft();
@@ -74,6 +88,12 @@ export function vaultStorage<E extends object = object>({
       const name = keyName(settings);
       await vault.load();
       if (apiKey && vault.isLocked) throw new KeyVaultError("locked", "Unlock the vault first");
+      // A record of another format is neither replaced nor deleted
+      if (!vault.isLocked)
+        await vault.get(name).catch((error: unknown) => {
+          if (isUnsupported(error)) throw error;
+          return null;
+        });
       if (apiKey && rememberKey) await vault.set(name, apiKey);
       else await vault.delete(name);
       memory.delete(name);
@@ -93,15 +113,43 @@ export function vaultStorage<E extends object = object>({
       }
     },
   };
+  vaultOf.set(storage, { vault, keyName });
+  return storage;
+}
+
+/**
+ * Whether `to` holds `apiKey` where it survives a reload: for a `vaultStorage`,
+ * a vault kept in IndexedDB (`vault.persistent`) that gives the key back when
+ * read from it; for any other storage, the key read back through it.
+ */
+async function storedDurably<E extends object>(
+  to: SettingsStorage<E>,
+  settings: LlmSettings & E,
+): Promise<boolean> {
+  const backing = vaultOf.get(to);
+  try {
+    if (backing) {
+      // In memory (IndexedDB blocked) or unencrypted for the page (no WebAssembly): gone at reload
+      if (!backing.vault.persistent) return false;
+      return (await backing.vault.get(backing.keyName(settings))) === settings.apiKey;
+    }
+    const read = await (to.loadDraft ?? to.load)();
+    return read?.apiKey === settings.apiKey;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Move saved settings from another storage (`secureStorage`, `webStorage`…) to
- * a vault-backed one: the key goes into the vault (`to` must be unlocked), then
- * `from` is cleared, which erases its copy of the key, and the preferences are
- * written again through `to` (both may share a `prefsKey`). Resolves to whether
- * a key moved; without one, or when `to` could not store the preferences
- * (storage full), the old copy is left in place.
+ * a vault-backed one: the key goes into the vault (`to` must be unlocked), is
+ * read back from it, then `from` is cleared, which erases its copy of the key,
+ * and the preferences are written again through `to` (both may share a
+ * `prefsKey`). Resolves to whether a key moved. The old copy is left in place
+ * when there is no key, when `to` could not store the preferences (storage
+ * full), and when the vault only lives for the page (`vault.persistent` false:
+ * IndexedDB blocked, or no WebAssembly for pqbox), since clearing it then would
+ * lose the key at the next reload.
  */
 export async function migrateToVault<E extends object = object>(
   from: SettingsStorage<E>,
@@ -111,8 +159,20 @@ export async function migrateToVault<E extends object = object>(
   if (!saved?.apiKey) return false;
   const { rememberKey: _remembered, ...rest } = saved;
   const settings = rest as LlmSettings & E;
+  const backing = vaultOf.get(to);
+  if (backing) {
+    await backing.vault.load();
+    // A vault that only lives for the page: nothing to move the key to
+    if (!backing.vault.persistent) return false;
+  }
   // Stored first, so a locked vault or a failed write leaves the old copy in place
   if ((await to.save(settings, { rememberKey: true })) === false) return false;
+  // Cleared only once the key is read back from storage that outlives the page
+  if (!(await storedDurably(to, settings))) {
+    // `to` may share `from`'s prefsKey: put `from`'s own preferences back
+    await from.save(settings, { rememberKey: saved.rememberKey === true });
+    return false;
+  }
   await from.clear();
   await to.save(settings, { rememberKey: true });
   return true;
