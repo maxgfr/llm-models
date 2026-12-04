@@ -13,9 +13,15 @@ describe("llm-connect/sealed-store entry", () => {
     });
   });
 
-  it("imports nothing, so apps using it alone bundle no AI SDK", () => {
-    const source = readFileSync(join(root, "src", "sealed-store.ts"), "utf8");
-    expect(source).not.toMatch(/^\s*import\s/m);
-    expect(source).not.toMatch(/\brequire\(|\bimport\(/);
+  it("imports only pqbox, so apps using it alone bundle no AI SDK", () => {
+    const imports = (file: string) => {
+      const source = readFileSync(join(root, "src", file), "utf8");
+      const pattern = /\bfrom\s+"([^"]+)"|\bimport\(\s*"([^"]+)"\s*\)|\brequire\(/g;
+      const found = [...source.matchAll(pattern)].map((m) => m[1] ?? m[2] ?? "require");
+      return [...new Set(found)];
+    };
+    expect(imports("sealed-store.ts")).toEqual(["./pqbox.js"]);
+    // pqbox is loaded on first use, with a dynamic import
+    expect(imports("pqbox.ts")).toEqual(["pqbox"]);
   });
 });

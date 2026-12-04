@@ -26,25 +26,28 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function fromBase64(text: string): Uint8Array<ArrayBuffer> {
+function fromBase64(text: string): Uint8Array {
   const binary = atob(text);
-  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
 
 /**
  * Preferences in localStorage; the API key never in clear text anywhere. It is
- * encrypted with AES-GCM under a non-extractable CryptoKey kept in IndexedDB,
- * with a fresh IV on every save. A remembered key's ciphertext goes to
- * IndexedDB; otherwise to sessionStorage, so it survives a reload and goes
- * away with the tab. A dump of browser storage only yields opaque bytes.
+ * encrypted with XChaCha20-Poly1305 (pqbox) under a random 256-bit key kept in
+ * IndexedDB, with a fresh nonce on every save (see `sealedStore`). A remembered
+ * key's ciphertext goes to IndexedDB; otherwise to sessionStorage, so it
+ * survives a reload and goes away with the tab.
  *
- * Without IndexedDB or WebCrypto (some private modes), the key stays in memory
- * for the page. Every access is guarded.
+ * Without IndexedDB or WebAssembly (some private modes, a CSP without
+ * `'wasm-unsafe-eval'`), the key stays in memory for the page. Every access is
+ * guarded.
  *
- * Code running inside the page (an XSS) can still have the browser decrypt:
- * the Content-Security-Policy is what protects against that.
+ * The encryption key sits in the same browser profile: code running inside the
+ * page (an XSS) can read it and decrypt, and so can whoever copies the whole
+ * profile. The Content-Security-Policy is what protects against the first; a
+ * passphrase (`createKeyVault`) against both.
  */
 export function secureStorage<E extends object = object>({
   prefsKey,
@@ -58,13 +61,9 @@ export function secureStorage<E extends object = object>({
   function sessionSecret(): SealedRecord | undefined {
     const raw = readWeb("sessionStorage", sessionKey);
     if (!raw) return undefined;
+    // The sealed record (version byte first) in base64; `unseal` refuses any other version
     try {
-      const { v, iv, ciphertext } = JSON.parse(raw) as { v?: 2; iv: string; ciphertext: string };
-      return {
-        ...(v === 2 ? { v } : {}),
-        iv: fromBase64(iv),
-        ciphertext: fromBase64(ciphertext).buffer,
-      };
+      return fromBase64(raw);
     } catch {
       return undefined;
     }
@@ -75,7 +74,7 @@ export function secureStorage<E extends object = object>({
     const key = rememberKey
       ? await sealed.get(API_KEY_ID)
       : await sealed.unseal(API_KEY_ID, sessionSecret());
-    // Tampered or undecryptable (the CryptoKey was cleared): ask for the key again
+    // Tampered or undecryptable (the encryption key was cleared): ask for the key again
     return key ?? "";
   }
 
@@ -88,15 +87,7 @@ export function secureStorage<E extends object = object>({
     if (rememberKey) return sealed.set(API_KEY_ID, apiKey);
     try {
       const secret = await sealed.seal(API_KEY_ID, apiKey);
-      return writeWeb(
-        "sessionStorage",
-        sessionKey,
-        JSON.stringify({
-          v: secret.v,
-          iv: toBase64(secret.iv),
-          ciphertext: toBase64(new Uint8Array(secret.ciphertext)),
-        }),
-      );
+      return writeWeb("sessionStorage", sessionKey, toBase64(secret));
     } catch {
       // IndexedDB blocked or full: the key lasts for this page
       return false;

@@ -101,7 +101,8 @@
     "release": "semantic-release"
   },
   "dependencies": {
-    "llm-models": "workspace:^"
+    "llm-models": "workspace:^",
+    "pqbox": "^1.2.0"
   },
   "peerDependencies": {
     "ai": "^7.0.0",

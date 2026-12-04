@@ -1,16 +1,14 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
 import { IDBFactory } from "fake-indexeddb";
-import {
-  createKeyVault,
-  type KeyVaultErrorCode,
-  type KeyVaultKdf,
-  type KeyVaultState,
-  PBKDF2_DEFAULT_ITERATIONS,
-  pbkdf2Kdf,
-} from "../key-vault.js";
+import { createKeyVault, type KeyVaultErrorCode, type KeyVaultState } from "../key-vault.js";
+import { VAULT_ARGON2ID } from "../pqbox.js";
 
 const DB = "vault";
+/** Offsets in the stored header: version, id (16), salt (16), check (32), wrap (78). */
+const HEADER = { id: 1, salt: 17, check: 33, wrap: 65, length: 143 } as const;
+/** Offsets in a stored secret: version, then the pqbox ciphertext (6-byte header, 24-byte nonce). */
+const RECORD = { nonce: 7, body: 31 } as const;
 const PASSPHRASE = "correct horse battery staple";
 const SECRETS = { openai: "test-key-1", anthropic: "test-key-2", mistral: "test-key-3" };
 
@@ -70,8 +68,6 @@ function texts(value: unknown, out: string[] = []): string[] {
     out.push(btoa(String.fromCharCode(...value)));
   } else if (value instanceof ArrayBuffer) {
     texts(new Uint8Array(value), out);
-  } else if (value instanceof CryptoKey) {
-    // Opaque, non-extractable
   } else if (value && typeof value === "object") {
     for (const [key, item] of Object.entries(value)) {
       out.push(key);
@@ -118,17 +114,17 @@ describe("createKeyVault", () => {
     await reloaded.unlock(PASSPHRASE);
     expect(await reloaded.get("openai")).toBe(SECRETS.openai);
 
-    const header = (await readRecords()).meta.get("vault") as {
-      format: string;
-      id: string;
-      kdf: { id: string; params: { iterations: number }; salt: Uint8Array };
-    };
-    expect(header.format).toBe("llm-connect-vault/1");
-    expect(header.id).toMatch(/^[0-9a-f]{32}$/);
-    expect(header.kdf.id).toBe("pbkdf2-sha256");
-    expect(header.kdf.params.iterations).toBe(PBKDF2_DEFAULT_ITERATIONS);
-    expect(PBKDF2_DEFAULT_ITERATIONS).toBeGreaterThanOrEqual(600_000);
-    expect(header.kdf.salt).toHaveLength(16);
+    const header = (await readRecords()).meta.get("vault") as Uint8Array;
+    expect(header).toBeInstanceOf(Uint8Array);
+    expect(header).toHaveLength(HEADER.length);
+    // The format version byte, then the id, the salt, the check and the wrapped key
+    expect(header[0]).toBe(2);
+    // A pqbox ciphertext: "PQB", a format version, the AEAD type, XChaCha20-Poly1305
+    const wrap = header.subarray(HEADER.wrap);
+    expect([...wrap.subarray(0, 3), wrap[4], wrap[5]]).toEqual([0x50, 0x51, 0x42, 0x31, 0x01]);
+    const record = (await readRecords()).secrets.get("openai") as Uint8Array;
+    expect(record[0]).toBe(2);
+    expect(record).toHaveLength(1 + 6 + 24 + SECRETS.openai.length + 16);
   });
 
   it("refuses a wrong passphrase and stays locked", async () => {
@@ -172,14 +168,17 @@ describe("createKeyVault", () => {
     await rejectsWith(vault.set("", "test-key-5"), "invalid-input");
   });
 
-  it("uses a fresh IV for every write", async () => {
+  it("uses a fresh nonce for every write", async () => {
     const vault = createKeyVault({ dbName: DB });
     await vault.create(PASSPHRASE);
     await vault.set("openai", SECRETS.openai);
-    const first = (await readRecords()).secrets.get("openai") as { iv: Uint8Array };
+    const first = (await readRecords()).secrets.get("openai") as Uint8Array;
     await vault.set("openai", SECRETS.openai);
-    const second = (await readRecords()).secrets.get("openai") as { iv: Uint8Array };
-    expect(second.iv).not.toEqual(first.iv);
+    const second = (await readRecords()).secrets.get("openai") as Uint8Array;
+    expect(second.subarray(RECORD.nonce, RECORD.body)).not.toEqual(
+      first.subarray(RECORD.nonce, RECORD.body),
+    );
+    expect(second).not.toEqual(first);
   });
 
   describe("detects tampering", () => {
@@ -188,27 +187,39 @@ describe("createKeyVault", () => {
       await vault.create(PASSPHRASE);
       await vault.set("openai", SECRETS.openai);
       await vault.set("anthropic", SECRETS.anthropic);
-      const record = (await readRecords()).secrets.get("openai") as {
-        iv: Uint8Array;
-        ciphertext: Uint8Array;
-      };
+      const record = (await readRecords()).secrets.get("openai") as Uint8Array;
       return { vault, record };
     }
 
-    it("of an IV", async () => {
+    it("of a pqbox header, nonce, ciphertext or tag byte", async () => {
       const { vault, record } = await setup();
-      await writeRecord("secrets", "openai", { ...record, iv: flip(record.iv) });
-      await rejectsWith(vault.get("openai"), "tampered");
+      for (const index of [1, 6, RECORD.nonce, RECORD.body - 1, RECORD.body, record.length - 1]) {
+        await writeRecord("secrets", "openai", flip(record, index));
+        await rejectsWith(vault.get("openai"), "tampered");
+      }
+      await writeRecord("secrets", "openai", record);
+      expect(await vault.get("openai")).toBe(SECRETS.openai);
     });
 
-    it("of a ciphertext", async () => {
+    it("of the version byte: refused, not guessed", async () => {
       const { vault, record } = await setup();
-      await writeRecord("secrets", "openai", {
-        ...record,
-        ciphertext: flip(record.ciphertext, 3),
-      });
+      for (const version of [0, 1, 3, 255]) {
+        const other = new Uint8Array(record);
+        other[0] = version;
+        await writeRecord("secrets", "openai", other);
+        await rejectsWith(vault.get("openai"), "unsupported");
+      }
+    });
+
+    it("of a truncated or malformed record", async () => {
+      const { vault, record } = await setup();
+      await writeRecord("secrets", "openai", record.subarray(0, record.length - 1));
       await rejectsWith(vault.get("openai"), "tampered");
-      await writeRecord("secrets", "openai", { iv: record.iv });
+      await writeRecord("secrets", "openai", record.subarray(0, 20));
+      await rejectsWith(vault.get("openai"), "tampered");
+      await writeRecord("secrets", "openai", new Uint8Array(0));
+      await rejectsWith(vault.get("openai"), "tampered");
+      await writeRecord("secrets", "openai", "not bytes");
       await rejectsWith(vault.get("openai"), "tampered");
     });
 
@@ -230,29 +241,38 @@ describe("createKeyVault", () => {
 
     it("of the wrapped vault key", async () => {
       await setup();
-      const header = (await readRecords()).meta.get("vault") as {
-        wrap: { iv: Uint8Array; ciphertext: Uint8Array };
-      };
-      await writeRecord("meta", "vault", {
-        ...header,
-        wrap: { ...header.wrap, ciphertext: flip(header.wrap.ciphertext) },
-      });
+      const header = (await readRecords()).meta.get("vault") as Uint8Array;
+      await writeRecord("meta", "vault", flip(header, HEADER.wrap + 40));
       await rejectsWith(createKeyVault({ dbName: DB }).unlock(PASSPHRASE), "tampered");
     });
 
-    it("of the KDF parameters", async () => {
+    it("of the salt, the vault id or the check: read as a wrong passphrase", async () => {
       await setup();
-      const header = (await readRecords()).meta.get("vault") as Record<string, unknown>;
-      const kdf = header.kdf as { salt: Uint8Array };
-      await writeRecord("meta", "vault", { ...header, kdf: { ...kdf, salt: flip(kdf.salt) } });
-      await rejectsWith(createKeyVault({ dbName: DB }).unlock(PASSPHRASE), "wrong-passphrase");
-      await writeRecord("meta", "vault", {
-        ...header,
-        kdf: { ...kdf, params: { iterations: 1 } },
-      });
-      await rejectsWith(createKeyVault({ dbName: DB }).unlock(PASSPHRASE), "unsupported");
-      await writeRecord("meta", "vault", { ...header, format: "llm-connect-vault/9" });
-      await rejectsWith(createKeyVault({ dbName: DB }).unlock(PASSPHRASE), "unsupported");
+      const header = (await readRecords()).meta.get("vault") as Uint8Array;
+      for (const index of [HEADER.id, HEADER.salt, HEADER.check, HEADER.wrap - 1]) {
+        await writeRecord("meta", "vault", flip(header, index));
+        await rejectsWith(createKeyVault({ dbName: DB }).unlock(PASSPHRASE), "wrong-passphrase");
+      }
+      await writeRecord("meta", "vault", header);
+      await createKeyVault({ dbName: DB }).unlock(PASSPHRASE);
+    });
+
+    it("of the header's version byte or length", async () => {
+      await setup();
+      const header = (await readRecords()).meta.get("vault") as Uint8Array;
+      for (const version of [1, 3, 9]) {
+        const other = new Uint8Array(header);
+        other[0] = version;
+        await writeRecord("meta", "vault", other);
+        await rejectsWith(createKeyVault({ dbName: DB }).unlock(PASSPHRASE), "unsupported");
+      }
+      await writeRecord("meta", "vault", header.subarray(0, HEADER.length - 1));
+      await rejectsWith(createKeyVault({ dbName: DB }).unlock(PASSPHRASE), "tampered");
+      // No room for Argon2id costs: they are constants of the format version
+      const longer = new Uint8Array(HEADER.length + 12);
+      longer.set(header);
+      await writeRecord("meta", "vault", longer);
+      await rejectsWith(createKeyVault({ dbName: DB }).unlock(PASSPHRASE), "tampered");
     });
   });
 
@@ -291,10 +311,15 @@ describe("createKeyVault", () => {
 
     const after = await readRecords();
     expect(after.secrets.get("openai")).toEqual(before.secrets.get("openai"));
-    const oldHeader = before.meta.get("vault") as { id: string; kdf: { salt: Uint8Array } };
-    const newHeader = after.meta.get("vault") as { id: string; kdf: { salt: Uint8Array } };
-    expect(newHeader.id).toBe(oldHeader.id);
-    expect(newHeader.kdf.salt).not.toEqual(oldHeader.kdf.salt);
+    const oldHeader = before.meta.get("vault") as Uint8Array;
+    const newHeader = after.meta.get("vault") as Uint8Array;
+    // Same vault id, a fresh salt
+    expect(newHeader.subarray(HEADER.id, HEADER.salt)).toEqual(
+      oldHeader.subarray(HEADER.id, HEADER.salt),
+    );
+    expect(newHeader.subarray(HEADER.salt, HEADER.check)).not.toEqual(
+      oldHeader.subarray(HEADER.salt, HEADER.check),
+    );
 
     const reloaded = createKeyVault({ dbName: DB });
     await rejectsWith(reloaded.unlock(PASSPHRASE), "wrong-passphrase");
@@ -307,9 +332,10 @@ describe("createKeyVault", () => {
     await vault.create(PASSPHRASE, { rememberOnDevice: true });
     await vault.set("openai", SECRETS.openai);
     expect(await vault.isRememberedOnDevice()).toBe(true);
-    const device = (await readRecords()).meta.get("device") as { key: CryptoKey };
-    expect(device.key.extractable).toBe(false);
-    expect(device.key.algorithm).toMatchObject({ name: "AES-GCM", length: 256 });
+    // Version byte, the 32-byte device key, the wrapped vault key
+    const device = (await readRecords()).meta.get("device") as Uint8Array;
+    expect(device[0]).toBe(2);
+    expect(device).toHaveLength(1 + 32 + 6 + 24 + 32 + 16);
 
     const reloaded = createKeyVault({ dbName: DB });
     expect(await reloaded.load()).toBe("unlocked");
@@ -335,15 +361,16 @@ describe("createKeyVault", () => {
 
   it("asks for the passphrase when the device copy does not open", async () => {
     await createKeyVault({ dbName: DB }).create(PASSPHRASE, { rememberOnDevice: true });
-    const device = (await readRecords()).meta.get("device") as {
-      key: CryptoKey;
-      wrap: { iv: Uint8Array; ciphertext: Uint8Array };
-    };
-    await writeRecord("meta", "device", {
-      ...device,
-      wrap: { ...device.wrap, iv: flip(device.wrap.iv) },
-    });
+    const device = (await readRecords()).meta.get("device") as Uint8Array;
+    // The version byte, the device key, the wrapped key
+    for (const index of [0, 1, 40, device.length - 1]) {
+      await writeRecord("meta", "device", flip(device, index));
+      expect(await createKeyVault({ dbName: DB }).load()).toBe("locked");
+    }
+    await writeRecord("meta", "device", device.subarray(0, 50));
     expect(await createKeyVault({ dbName: DB }).load()).toBe("locked");
+    await writeRecord("meta", "device", device);
+    expect(await createKeyVault({ dbName: DB }).load()).toBe("unlocked");
   });
 
   it("locks after autoLockMs without use", async () => {
@@ -380,66 +407,60 @@ describe("createKeyVault", () => {
     expect(vault.getState()).toBe("unlocked");
   });
 
-  it("derives through an app's own KDF and stores its parameters", async () => {
-    const calls: { salt: Uint8Array; params: object }[] = [];
-    const kdf: KeyVaultKdf = {
-      id: "test-kdf",
-      params: { cost: 3, label: "fast" },
-      async derive(passphrase, salt, params) {
-        calls.push({ salt: new Uint8Array(salt), params });
-        const input = new Uint8Array([...passphrase, ...salt]);
-        return new Uint8Array(await crypto.subtle.digest("SHA-256", input));
-      },
-    };
-    const vault = createKeyVault({ dbName: DB, kdf });
-    await vault.create(PASSPHRASE);
-    await vault.set("openai", SECRETS.openai);
-    const header = (await readRecords()).meta.get("vault") as {
-      kdf: { id: string; params: object; salt: Uint8Array };
-    };
-    expect(header.kdf.id).toBe("test-kdf");
-    expect(header.kdf.params).toEqual({ cost: 3, label: "fast" });
-
-    const reloaded = createKeyVault({ dbName: DB, kdf });
-    await reloaded.unlock(PASSPHRASE);
-    expect(await reloaded.get("openai")).toBe(SECRETS.openai);
-    expect(calls).toHaveLength(2);
-    expect(calls[1]?.salt).toEqual(header.kdf.salt);
-    expect(calls[1]?.params).toEqual({ cost: 3, label: "fast" });
-
-    // Without that KDF the vault cannot be opened
-    await rejectsWith(createKeyVault({ dbName: DB }).unlock(PASSPHRASE), "unsupported");
-
-    // A KDF that returns too few bytes is refused
-    const short: KeyVaultKdf = { ...kdf, id: "short", derive: async () => new Uint8Array(8) };
-    await createKeyVault({ dbName: DB }).reset();
-    await rejectsWith(createKeyVault({ dbName: DB, kdf: short }).create(PASSPHRASE), "unsupported");
+  it("derives the passphrase key with pqbox's Argon2id defaults, fixed by the format", () => {
+    expect(VAULT_ARGON2ID).toEqual({ mCost: 65_536, tCost: 3, pCost: 1, length: 32 });
+    expect(Object.isFrozen(VAULT_ARGON2ID)).toBe(true);
   });
 
-  it("moves a PBKDF2 vault to the configured KDF on unlock", async () => {
-    await createKeyVault({ dbName: DB }).create(PASSPHRASE);
-    let derived = 0;
-    const kdf: KeyVaultKdf = {
-      id: "test-kdf",
-      params: { cost: 1 },
-      async derive(passphrase, salt) {
-        derived++;
-        const input = new Uint8Array([...passphrase, ...salt]);
-        return new Uint8Array(await crypto.subtle.digest("SHA-256", input));
-      },
-    };
-    await createKeyVault({ dbName: DB, kdf }).unlock(PASSPHRASE);
-    expect(derived).toBe(1);
-    const header = (await readRecords()).meta.get("vault") as { kdf: { id: string } };
-    expect(header.kdf.id).toBe("test-kdf");
-    await createKeyVault({ dbName: DB, kdf }).unlock(PASSPHRASE);
-    expect(derived).toBe(2);
-  });
+  describe("data of llm-connect 2.11 and earlier (AES-GCM, PBKDF2)", () => {
+    /** A vault header as llm-connect 2.11 stored it. */
+    const legacyHeader = () => ({
+      format: "llm-connect-vault/1",
+      id: "0123456789abcdef0123456789abcdef",
+      kdf: { id: "pbkdf2-sha256", params: { iterations: 600_000 }, salt: new Uint8Array(16) },
+      wrap: { iv: new Uint8Array(12), ciphertext: new Uint8Array(48) },
+      check: new Uint8Array(32),
+    });
 
-  it("bounds the PBKDF2 iteration count", () => {
-    expect(pbkdf2Kdf().params).toEqual({ iterations: 600_000 });
-    expect(() => pbkdf2Kdf(1_000)).toThrow("PBKDF2 iterations");
-    expect(() => pbkdf2Kdf(100_000_000)).toThrow("PBKDF2 iterations");
+    it("refuses an old vault with an explicit error, and lets it be reset", async () => {
+      // The database and its stores, as 2.11 created them
+      await createKeyVault({ dbName: DB }).load();
+      await writeRecord("meta", "vault", legacyHeader());
+      await writeRecord("secrets", "openai", {
+        iv: new Uint8Array(12),
+        ciphertext: new Uint8Array(40),
+      });
+      const vault = createKeyVault({ dbName: DB });
+      expect(await vault.load()).toBe("locked");
+      await rejectsWith(vault.unlock(PASSPHRASE), "unsupported");
+      await rejectsWith(vault.changePassphrase(PASSPHRASE, "other"), "unsupported");
+      expect(vault.getState()).toBe("locked");
+      await vault.reset();
+      await vault.create(PASSPHRASE);
+      expect(await vault.list()).toEqual([]);
+    });
+
+    it("refuses an old record in a new vault", async () => {
+      const vault = createKeyVault({ dbName: DB });
+      await vault.create(PASSPHRASE);
+      await writeRecord("secrets", "openai", {
+        iv: new Uint8Array(12),
+        ciphertext: new Uint8Array(40),
+      });
+      await rejectsWith(vault.get("openai"), "unsupported");
+    });
+
+    it("ignores an old device copy and asks for the passphrase", async () => {
+      await createKeyVault({ dbName: DB }).create(PASSPHRASE, { rememberOnDevice: true });
+      await writeRecord("meta", "device", {
+        key: new Uint8Array(32),
+        wrap: { iv: new Uint8Array(12), ciphertext: new Uint8Array(48) },
+      });
+      const vault = createKeyVault({ dbName: DB });
+      expect(await vault.load()).toBe("locked");
+      await vault.unlock(PASSPHRASE);
+      expect(vault.getState()).toBe("unlocked");
+    });
   });
 
   it("stores no secret or passphrase in clear", async () => {
@@ -471,7 +492,7 @@ describe("createKeyVault", () => {
     expect(await createKeyVault({ dbName: DB }).load()).toBe("empty");
   });
 
-  it("keeps secrets in memory, unencrypted, without WebCrypto", async () => {
+  it("keeps secrets in memory, unencrypted, without a random source for pqbox", async () => {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
     Object.defineProperty(globalThis, "crypto", { value: {}, configurable: true });
     try {
@@ -568,7 +589,7 @@ describe("createKeyVault", () => {
 
     it("works on a vault whose header is unreadable", async () => {
       await seed();
-      await writeRecord("meta", "vault", { format: "llm-connect-vault/1", id: 3 });
+      await writeRecord("meta", "vault", new Uint8Array([2, 1, 2, 3]));
       const vault = createKeyVault({ dbName: DB });
       expect(await vault.load()).toBe("locked");
       await rejectsWith(vault.unlock(PASSPHRASE), "tampered");

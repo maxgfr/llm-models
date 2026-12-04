@@ -1,7 +1,14 @@
 import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it } from "bun:test";
 import { IDBFactory } from "fake-indexeddb";
-import { SealedStoreUnavailable, sealedStore } from "../sealed-store.js";
+import { encrypt, generateKey } from "pqbox";
+import { ctx } from "../pqbox.js";
+import {
+  isSealedRecord,
+  type SealedRecord,
+  SealedStoreUnavailable,
+  sealedStore,
+} from "../sealed-store.js";
 
 const SECRET = "ghp_secret-token-123";
 
@@ -57,24 +64,29 @@ beforeEach(() => {
 });
 
 describe("sealedStore", () => {
-  it("stores values sealed, never in clear, with a fresh IV each time", async () => {
+  it("stores values sealed with pqbox, never in clear, with a fresh nonce each time", async () => {
     const store = sealedStore({ dbName: "app-secrets" });
     expect(await store.set("token", SECRET)).toBe(true);
     expect(await store.get("token")).toBe(SECRET);
 
-    const first = (await readAll("app-secrets")).get("token") as { iv: Uint8Array; v: number };
-    expect(first.v).toBe(2);
+    const first = (await readAll("app-secrets")).get("token") as SealedRecord;
+    expect(isSealedRecord(first)).toBe(true);
+    // The format version byte, then a pqbox ciphertext: "PQB", its version, AEAD, XChaCha20-Poly1305
+    expect(first[0]).toBe(3);
+    expect([...first.subarray(1, 4), first[5], first[6]]).toEqual([0x50, 0x51, 0x42, 0x31, 0x01]);
+    expect(first).toHaveLength(1 + 6 + 24 + SECRET.length + 16);
+    const key = (await readAll("app-secrets")).get("data-key") as Uint8Array;
+    expect(key[0]).toBe(3);
+    expect(key).toHaveLength(1 + 32);
     const decoder = new TextDecoder();
     for (const value of (await readAll("app-secrets")).values()) {
-      if (value instanceof CryptoKey) continue;
-      expect(JSON.stringify(value)).not.toContain(SECRET);
-      expect(decoder.decode((value as { ciphertext: ArrayBuffer }).ciphertext)).not.toContain(
-        SECRET,
-      );
+      const bytes = value as Uint8Array;
+      expect(decoder.decode(bytes)).not.toContain(SECRET);
+      expect(String.fromCharCode(...bytes)).not.toContain(SECRET);
     }
     await store.set("token", SECRET);
-    const second = (await readAll("app-secrets")).get("token") as { iv: Uint8Array };
-    expect([...second.iv]).not.toEqual([...first.iv]);
+    const second = (await readAll("app-secrets")).get("token") as SealedRecord;
+    expect([...second.subarray(7, 31)]).not.toEqual([...first.subarray(7, 31)]);
   });
 
   it("binds the name: a record copied under another name does not open", async () => {
@@ -84,28 +96,69 @@ describe("sealedStore", () => {
     expect(await store.get("other")).toBeNull();
   });
 
-  it("opens records written before names were bound", async () => {
+  it("round-trips seal and unseal, and refuses another name", async () => {
     const store = sealedStore({ dbName: "app-secrets" });
-    await store.set("warm-up", "x"); // creates the CryptoKey
-    const key = (await readAll("app-secrets")).get("crypto-key") as CryptoKey;
-    const iv = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(12)));
-    const ciphertext = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv },
-      key,
-      new TextEncoder().encode(SECRET),
-    );
-    await write("app-secrets", "api-key", { iv, ciphertext });
-    expect(await store.get("api-key")).toBe(SECRET);
+    const record = await store.seal("token", SECRET);
+    expect(await store.unseal("token", record)).toBe(SECRET);
+    expect(await store.unseal("other", record)).toBeNull();
+    expect(await store.unseal("token", undefined)).toBeNull();
+  });
+
+  it("does not open a value sealed under another key", async () => {
+    const store = sealedStore({ dbName: "app-secrets" });
+    await store.set("warm-up", "x"); // creates the key
+    const aad = ctx("llm-connect/v3/sealed-value", new TextEncoder().encode("token"));
+    const data = encrypt(generateKey(), new TextEncoder().encode(SECRET), { aad });
+    await write("app-secrets", "token", new Uint8Array([3, ...data]));
+    expect(await store.get("token")).toBeNull();
+  });
+
+  it("refuses records of llm-connect 2.11 and earlier (AES-GCM), and any other version", async () => {
+    const store = sealedStore({ dbName: "app-secrets" });
+    const record = await store.seal("token", SECRET);
+    // 2.11 stored { v: 2, iv, ciphertext } and before that { iv, ciphertext }
+    const iv = new Uint8Array(12);
+    await write("app-secrets", "token", { v: 2, iv, ciphertext: new ArrayBuffer(32) });
+    expect(await store.get("token")).toBeNull();
+    await write("app-secrets", "token", { iv, ciphertext: new ArrayBuffer(32) });
+    expect(await store.get("token")).toBeNull();
+    expect(await store.unseal("token", { iv } as never)).toBeNull();
+    // The same ciphertext under another version byte is refused, not tried
+    for (const version of [0, 2, 4, 255]) {
+      const other = new Uint8Array(record);
+      other[0] = version;
+      expect(isSealedRecord(other)).toBe(false);
+      expect(await store.unseal("token", other)).toBeNull();
+    }
+    expect(await store.unseal("token", record)).toBe(SECRET);
+  });
+
+  it("refuses a key record of another format and does not replace it", async () => {
+    const store = sealedStore({ dbName: "app-secrets" });
+    await store.set("warm-up", "x");
+    const key = (await readAll("app-secrets")).get("data-key") as Uint8Array;
+    const other = new Uint8Array(key);
+    other[0] = 9;
+    await write("app-secrets", "data-key", other);
+    expect(await store.get("warm-up")).toBeNull();
+    expect(await store.set("token", SECRET)).toBe(false);
+    expect((await readAll("app-secrets")).get("data-key")).toEqual(other);
   });
 
   it("reads a tampered value, or one sealed under a destroyed key, as missing", async () => {
     const store = sealedStore({ dbName: "app-secrets" });
     await store.set("token", SECRET);
-    const record = (await readAll("app-secrets")).get("token") as { ciphertext: ArrayBuffer };
-    const bytes = new Uint8Array(record.ciphertext.slice(0));
-    bytes[0] = (bytes[0] ?? 0) ^ 1;
-    await write("app-secrets", "token", { ...record, ciphertext: bytes.buffer });
+    const record = (await readAll("app-secrets")).get("token") as SealedRecord;
+    for (const index of [1, 7, 31, record.length - 1]) {
+      const data = new Uint8Array(record);
+      data[index] = (data[index] ?? 0) ^ 1;
+      await write("app-secrets", "token", data);
+      expect(await store.get("token")).toBeNull();
+    }
+    await write("app-secrets", "token", record.subarray(0, 40));
     expect(await store.get("token")).toBeNull();
+    await write("app-secrets", "token", record);
+    expect(await store.get("token")).toBe(SECRET);
 
     const sealed = await store.seal("token", SECRET);
     await store.destroy();
@@ -122,7 +175,7 @@ describe("sealedStore", () => {
     expect(await store.get("b")).toBe("2");
   });
 
-  it("keeps one CryptoKey when two stores of the same database start together", async () => {
+  it("keeps one key when two stores of the same database start together", async () => {
     const one = sealedStore({ dbName: "app-secrets" });
     const two = sealedStore({ dbName: "app-secrets" });
     await Promise.all([one.set("a", "1"), two.set("b", "2")]);

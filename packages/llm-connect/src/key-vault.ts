@@ -1,81 +1,45 @@
-// A passphrase-protected vault of secrets (API keys of several providers…),
-// WebCrypto only. Each secret is encrypted with AES-GCM under a random 256-bit
-// vault key; the vault key is wrapped by a key derived from the passphrase
-// (PBKDF2-SHA256 by default, or the app's own KDF such as Argon2id).
+// A passphrase-protected vault of secrets (API keys of several providers…).
+// Every cryptographic operation goes through pqbox, following its integration
+// guide: each secret is encrypted with XChaCha20-Poly1305 under a random 256-bit
+// vault key; the vault key is wrapped by a key derived from the passphrase with
+// Argon2id, whose costs are constants of the format version.
+//
+// Stored formats (version byte VAULT_FORMAT_VERSION = 2, labels in ./pqbox.ts):
+//   header  = 0x02 ‖ vault id (16) ‖ salt (16) ‖ check (32) ‖ wrap (pqbox AEAD of the vault key)
+//   secret  = 0x02 ‖ pqbox AEAD of the UTF-8 secret, AAD ctx("llm-connect/v2/vault-record", id, name)
+//   device  = 0x02 ‖ device key (32) ‖ pqbox AEAD of the vault key, AAD ctx("llm-connect/v2/device-wrap", id)
+//   passphrase key: Argon2id(NFKC(passphrase), salt, 64 MiB, t=3, p=1) → 32 bytes, expanded by
+//     HKDF-SHA256 (salt = vault id) into the wrap key ("llm-connect/v2/wrap-key", AAD of the wrap
+//     ctx("llm-connect/v2/dek-wrap", id)) and the check key ("llm-connect/v2/check-key");
+//   check = HMAC-SHA256(check key, ctx("llm-connect/v2/passphrase-check", id)).
 
-/** Format of what the vault stores; part of every AAD. */
-const FORMAT = "llm-connect-vault/1";
-
-/** Id of the built-in KDF, as stored with the vault. */
-export const PBKDF2_KDF_ID = "pbkdf2-sha256";
-/** OWASP's recommendation for PBKDF2-HMAC-SHA256. */
-export const PBKDF2_DEFAULT_ITERATIONS = 600_000;
-/** Bounds of the iteration count, checked before deriving (a stored count included). */
-export const PBKDF2_ITERATION_BOUNDS = [100_000, 10_000_000] as const;
+import {
+  AEAD_OVERHEAD,
+  ctx,
+  LABELS,
+  loadPqbox,
+  type Pqbox,
+  VAULT_ARGON2ID,
+  VAULT_FORMAT_VERSION,
+  versioned,
+} from "./pqbox.js";
 
 const META = "meta";
 const SECRETS = "secrets";
 const HEADER_ID = "vault";
 const DEVICE_ID = "device";
+const KEY_BYTES = 32;
+const ID_BYTES = 16;
 const SALT_BYTES = 16;
-const VAULT_KEY_BYTES = 32;
-const IV_BYTES = 12;
-const TAG_BYTES = 16;
+const CHECK_BYTES = 32;
+const WRAP_BYTES = KEY_BYTES + AEAD_OVERHEAD;
+const HEADER_BYTES = 1 + ID_BYTES + SALT_BYTES + CHECK_BYTES + WRAP_BYTES;
+const DEVICE_BYTES = 1 + KEY_BYTES + WRAP_BYTES;
+/** Format string of the vaults of llm-connect 2.11 and earlier (AES-GCM, PBKDF2), refused. */
+const LEGACY_FORMAT = "llm-connect-vault/1";
 
-type Bytes = Uint8Array<ArrayBuffer>;
+type Bytes = Uint8Array;
 type StoreName = typeof META | typeof SECRETS;
-
-/** Parameters of a KDF, stored in clear with the vault. */
-export type KeyVaultKdfParams = Readonly<Record<string, number | string>>;
-
-/**
- * How a passphrase becomes key material. The `id` and `params` are stored with
- * the vault, so unlocking always uses what the vault was wrapped with; `derive`
- * returns at least 32 bytes (they are not stored).
- *
- * ```ts
- * import { argon2id } from "hash-wasm";
- * const kdf: KeyVaultKdf = {
- *   id: "argon2id",
- *   params: { m: 65536, t: 3, p: 1 },
- *   derive: (password, salt, { m, t, p }) =>
- *     argon2id({ password, salt, memorySize: +m, iterations: +t, parallelism: +p, hashLength: 32, outputType: "binary" }),
- * };
- * ```
- */
-export interface KeyVaultKdf {
-  id: string;
-  params: KeyVaultKdfParams;
-  derive(passphrase: Bytes, salt: Bytes, params: KeyVaultKdfParams): Promise<Uint8Array>;
-}
-
-/** The built-in KDF: PBKDF2-HMAC-SHA256, `iterations` within {@link PBKDF2_ITERATION_BOUNDS}. */
-export function pbkdf2Kdf(iterations: number = PBKDF2_DEFAULT_ITERATIONS): KeyVaultKdf {
-  checkIterations(iterations);
-  return {
-    id: PBKDF2_KDF_ID,
-    params: { iterations },
-    async derive(passphrase, salt, params) {
-      const count = params.iterations;
-      checkIterations(count);
-      const base = await crypto.subtle.importKey("raw", passphrase, "PBKDF2", false, [
-        "deriveBits",
-      ]);
-      const bits = await crypto.subtle.deriveBits(
-        { name: "PBKDF2", hash: "SHA-256", salt, iterations: count as number },
-        base,
-        256,
-      );
-      return new Uint8Array(bits);
-    },
-  };
-}
-
-function checkIterations(value: unknown): void {
-  const [min, max] = PBKDF2_ITERATION_BOUNDS;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max)
-    throw new KeyVaultError("unsupported", `PBKDF2 iterations must be between ${min} and ${max}`);
-}
 
 export type KeyVaultErrorCode =
   /** No vault was created (or it was reset). */
@@ -89,7 +53,7 @@ export type KeyVaultErrorCode =
   | "invalid-input"
   /** What is stored was modified: authentication failed or the data is malformed. */
   | "tampered"
-  /** A format, KDF or parameter this version does not accept. */
+  /** A stored format this version does not read (another version byte, or llm-connect 2.11's). */
   | "unsupported"
   /** IndexedDB refused a write. */
   | "storage";
@@ -114,15 +78,13 @@ export type KeyVaultState = "loading" | "empty" | "locked" | "unlocked";
 export interface KeyVaultOptions {
   /** IndexedDB database of the vault. */
   dbName: string;
-  /** KDF of new passphrases. Default {@link pbkdf2Kdf}() (600 000 iterations). */
-  kdf?: KeyVaultKdf;
   /** Lock after this long without use (`get`, `set`, `delete`, `list`, `touch`). Off by default. */
   autoLockMs?: number;
 }
 
 export interface UnlockOptions {
   /**
-   * `true` also wraps the vault key with a non-extractable key of this device,
+   * `true` also wraps the vault key with a random key of this device, stored next to it,
    * so the vault unlocks itself on the next load; `false` removes that copy;
    * left out, it stays as it is.
    */
@@ -133,7 +95,7 @@ export interface KeyVault {
   getState(): KeyVaultState;
   /** Whether secrets cannot be read: any state but `unlocked`. */
   readonly isLocked: boolean;
-  /** Whether the vault lives in IndexedDB; false in memory (no IndexedDB or WebCrypto) or before `load`. */
+  /** Whether the vault lives in IndexedDB; false in memory (no IndexedDB or WebAssembly) or before `load`. */
   readonly persistent: boolean;
   /** Calls `listener` now and on every state change (the Svelte store contract); returns the unsubscribe. */
   subscribe(listener: (state: KeyVaultState) => void): () => void;
@@ -159,8 +121,8 @@ export interface KeyVault {
   /** Names of the stored secrets, never their values. Also works while locked: names are stored in clear. */
   list(): Promise<string[]>;
   /**
-   * Delete the vault without the passphrase: the wrapped vault key, its salt and
-   * KDF parameters, the device copy and every secret. Irreversible, and the only
+   * Delete the vault without the passphrase: the wrapped vault key, its salt,
+   * the device copy and every secret. Irreversible, and the only
    * way out when the passphrase is lost. Works while locked; the state becomes `empty`.
    */
   reset(): Promise<void>;
@@ -168,25 +130,15 @@ export interface KeyVault {
   destroy(): Promise<void>;
 }
 
-interface Sealed {
-  iv: Bytes;
-  ciphertext: Bytes;
-}
-
 interface VaultHeader {
-  format: typeof FORMAT;
-  /** 16 random bytes, hex: binds every record and wrap to this vault. */
-  id: string;
-  kdf: { id: string; params: KeyVaultKdfParams; salt: Bytes };
-  /** The vault key under the passphrase key. */
-  wrap: Sealed;
-  /** HMAC under a key derived from the passphrase: tells a wrong passphrase from tampering. */
+  /** 16 random bytes: bind every record and wrap to this vault. */
+  id: Bytes;
+  /** 16 random bytes of Argon2id, new for every passphrase. */
+  salt: Bytes;
+  /** HMAC-SHA256 under a key derived from the passphrase: tells a wrong passphrase from tampering. */
   check: Bytes;
-}
-
-interface DeviceRecord {
-  key: CryptoKey;
-  wrap: Sealed;
+  /** The vault key under the passphrase key (a pqbox XChaCha20-Poly1305 ciphertext). */
+  wrap: Bytes;
 }
 
 interface Backend {
@@ -202,21 +154,8 @@ interface Backend {
 
 const encoder = new TextEncoder();
 
-function randomBytes(length: number): Bytes {
-  return crypto.getRandomValues(new Uint8Array(new ArrayBuffer(length)));
-}
-
 function utf8(text: string): Bytes {
-  return encoder.encode(text) as Bytes;
-}
-
-function toHex(bytes: Uint8Array): string {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-/** Additional data of a record or a wrap: the format, the kind, the vault and the name. */
-function aad(...parts: string[]): Bytes {
-  return utf8([FORMAT, ...parts].join("\0"));
+  return encoder.encode(text);
 }
 
 function normalizePassphrase(passphrase: string): Bytes {
@@ -233,111 +172,80 @@ function checkName(name: string): void {
     throw new KeyVaultError("invalid-input", "A secret needs a name");
 }
 
-function sameParams(a: KeyVaultKdfParams, b: KeyVaultKdfParams): boolean {
-  const sorted = (p: KeyVaultKdfParams) => JSON.stringify(Object.entries(p).sort());
-  return sorted(a) === sorted(b);
-}
-
-function hasCrypto(): boolean {
-  try {
-    return !!globalThis.crypto?.subtle;
-  } catch {
-    return false;
+/**
+ * Checks the version byte of a stored blob: `unsupported` for any other version
+ * (llm-connect 2.11's objects included), `tampered` when it is not a blob at all.
+ */
+function checkVersion(value: unknown, what: string): asserts value is Bytes {
+  if (value instanceof Uint8Array) {
+    if (value.length === 0) throw new KeyVaultError("tampered", `Empty ${what}`);
+    if (value[0] !== VAULT_FORMAT_VERSION)
+      throw new KeyVaultError("unsupported", `Unknown ${what} format version ${value[0]}`);
+    return;
   }
+  if (
+    value &&
+    typeof value === "object" &&
+    (value as { format?: unknown }).format === LEGACY_FORMAT
+  )
+    throw new KeyVaultError(
+      "unsupported",
+      `A vault of llm-connect 2.11 or earlier (${LEGACY_FORMAT})`,
+    );
+  if (value && typeof value === "object" && "iv" in value)
+    throw new KeyVaultError("unsupported", `A ${what} of llm-connect 2.11 or earlier`);
+  throw new KeyVaultError("tampered", `Malformed ${what}`);
 }
 
-function isBytes(value: unknown, min: number, max = min): value is Bytes {
-  return value instanceof Uint8Array && value.length >= min && value.length <= max;
-}
-
-function isSealed(value: unknown, length?: number): value is Sealed {
-  if (!value || typeof value !== "object") return false;
-  const { iv, ciphertext } = value as Partial<Sealed>;
-  return (
-    isBytes(iv, IV_BYTES) &&
-    isBytes(ciphertext, length ?? TAG_BYTES, length ?? Number.MAX_SAFE_INTEGER)
-  );
-}
-
-/** The stored header, checked member by member. */
 function parseHeader(value: unknown): VaultHeader {
-  if (!value || typeof value !== "object") throw new KeyVaultError("tampered", "No vault header");
-  const header = value as Partial<VaultHeader>;
-  if (header.format !== FORMAT)
-    throw new KeyVaultError("unsupported", `Vault format ${String(header.format)}`);
-  const kdf = header.kdf;
-  const valid =
-    typeof header.id === "string" &&
-    /^[0-9a-f]{32}$/.test(header.id) &&
-    !!kdf &&
-    typeof kdf.id === "string" &&
-    !!kdf.params &&
-    typeof kdf.params === "object" &&
-    Object.values(kdf.params).every((v) => typeof v === "number" || typeof v === "string") &&
-    isBytes(kdf.salt, SALT_BYTES, 64) &&
-    isSealed(header.wrap, VAULT_KEY_BYTES + TAG_BYTES) &&
-    isBytes(header.check, 32);
-  if (!valid) throw new KeyVaultError("tampered", "Malformed vault header");
-  return header as VaultHeader;
+  checkVersion(value, "vault header");
+  if (value.length !== HEADER_BYTES) throw new KeyVaultError("tampered", "Malformed vault header");
+  const at = (start: number, length: number) => value.slice(start, start + length);
+  const salt = 1 + ID_BYTES;
+  const check = salt + SALT_BYTES;
+  const wrap = check + CHECK_BYTES;
+  return {
+    id: at(1, ID_BYTES),
+    salt: at(salt, SALT_BYTES),
+    check: at(check, CHECK_BYTES),
+    wrap: at(wrap, WRAP_BYTES),
+  };
 }
 
-async function seal(key: CryptoKey, plain: Bytes, additionalData: Bytes): Promise<Sealed> {
-  const iv = randomBytes(IV_BYTES);
-  const ciphertext = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv, additionalData },
-    key,
-    plain,
-  );
-  return { iv, ciphertext: new Uint8Array(ciphertext) };
+function encodeHeader(header: VaultHeader): Bytes {
+  return versioned(VAULT_FORMAT_VERSION, header.id, header.salt, header.check, header.wrap);
 }
 
 /** The plaintext, or a `tampered` error when authentication fails. */
-async function open(key: CryptoKey, sealed: Sealed, additionalData: Bytes): Promise<Bytes> {
+function open(pqbox: Pqbox, key: Bytes, sealed: Bytes, aad: Bytes): Bytes {
   try {
-    const plain = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: sealed.iv, additionalData },
-      key,
-      sealed.ciphertext,
-    );
-    return new Uint8Array(plain);
+    return pqbox.decrypt(key, sealed, { aad });
   } catch {
     throw new KeyVaultError("tampered", "Authentication failed");
   }
 }
 
-/** The wrapping key and the check key, from the KDF output through HKDF-SHA256. */
-async function passphraseKeys(
-  material: Uint8Array,
-  vaultId: string,
-): Promise<{ wrapKey: CryptoKey; checkKey: CryptoKey }> {
-  if (material.length < 32)
-    throw new KeyVaultError("unsupported", "The KDF must return at least 32 bytes");
-  const ikm = new Uint8Array(new ArrayBuffer(material.length));
-  ikm.set(material);
-  material.fill(0);
-  const base = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveKey"]);
-  ikm.fill(0);
-  const hkdf = (info: string) => ({
-    name: "HKDF",
-    hash: "SHA-256",
-    salt: utf8(vaultId),
-    info: aad(info),
-  });
-  const [wrapKey, checkKey] = await Promise.all([
-    crypto.subtle.deriveKey(hkdf("wrap-key"), base, { name: "AES-GCM", length: 256 }, false, [
-      "encrypt",
-      "decrypt",
-    ]),
-    crypto.subtle.deriveKey(hkdf("check-key"), base, { name: "HMAC", hash: "SHA-256" }, false, [
-      "sign",
-      "verify",
-    ]),
-  ]);
-  return { wrapKey, checkKey };
-}
-
-function importVaultKey(raw: Bytes): Promise<CryptoKey> {
-  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+/**
+ * The wrap key and the check key of a passphrase: Argon2id with the costs of
+ * the format version (never read from storage), then HKDF-SHA256.
+ */
+function passphraseKeys(
+  pqbox: Pqbox,
+  passphrase: string,
+  salt: Bytes,
+  id: Bytes,
+): { wrapKey: Bytes; checkKey: Bytes } {
+  const password = normalizePassphrase(passphrase);
+  let material: Bytes | undefined;
+  try {
+    material = pqbox.passwordDeriveKey(password, salt, VAULT_ARGON2ID);
+    const hkdf = (info: string) =>
+      pqbox.hkdfSha256(material as Bytes, { salt: id, info: utf8(info), length: KEY_BYTES });
+    return { wrapKey: hkdf(LABELS.vaultWrapKey), checkKey: hkdf(LABELS.vaultCheckKey) };
+  } finally {
+    password.fill(0);
+    material?.fill(0);
+  }
 }
 
 function memoryBackend(): Backend {
@@ -439,31 +347,36 @@ async function indexedDbBackend(dbName: string): Promise<Backend | null> {
 }
 
 /**
- * A vault of secrets behind a passphrase, kept in IndexedDB (`dbName`):
+ * A vault of secrets behind a passphrase, kept in IndexedDB (`dbName`), every
+ * cryptographic operation done by pqbox:
  *
- * - each secret is encrypted with AES-GCM 256 under a random vault key, with a
- *   fresh IV on every write and the vault id and the secret's name as AAD, so a
- *   record moved to another name or vault fails to decrypt;
- * - the vault key is wrapped by a key derived from the passphrase (PBKDF2-SHA256,
- *   600 000 iterations, a random 16-byte salt, or `kdf`), with an HMAC check that
+ * - each secret is encrypted with XChaCha20-Poly1305 under a random 256-bit
+ *   vault key, with a fresh 192-bit nonce on every write and the vault id and the
+ *   secret's name in the AAD, so a record moved to another name or vault fails to
+ *   decrypt;
+ * - the vault key is wrapped (XChaCha20-Poly1305) by a key derived from the
+ *   passphrase: Argon2id (64 MiB, 3 passes, 1 lane, a random 16-byte salt; fixed
+ *   by the format version), then HKDF-SHA256, with an HMAC-SHA256 check that
  *   tells a wrong passphrase from tampering;
- * - `lock()` (or `autoLockMs` without use) drops the vault key from memory;
- * - `rememberOnDevice` adds a copy wrapped by a non-extractable device key, so
- *   the vault unlocks itself on load: same-origin script can then use it, as
- *   with {@link secureStorage}.
+ * - every stored record starts with the format version byte; any other version
+ *   is refused (`unsupported`);
+ * - `lock()` (or `autoLockMs` without use) wipes the vault key from memory;
+ * - `rememberOnDevice` adds a copy wrapped by a random device key stored next to
+ *   it, so the vault unlocks itself on load: same-origin script, or a copy of the
+ *   browser profile, can then open it, as with {@link secureStorage}.
  *
- * Without IndexedDB the vault lives in memory for the page; without WebCrypto
- * (an insecure context) secrets are kept in memory unencrypted and `lock()`
- * forgets them.
+ * Without IndexedDB the vault lives in memory for the page; without WebAssembly
+ * or a random source (pqbox cannot run) secrets are kept in memory unencrypted
+ * and `lock()` forgets them.
  */
-export function createKeyVault({ dbName, kdf, autoLockMs }: KeyVaultOptions): KeyVault {
-  const configuredKdf = kdf ?? pbkdf2Kdf();
+export function createKeyVault({ dbName, autoLockMs }: KeyVaultOptions): KeyVault {
   let state: KeyVaultState = "loading";
   let backend: Backend | null = null;
-  /** No WebCrypto: plain secrets in memory, null when no vault. */
+  let pqbox: Pqbox | null = null;
+  /** No pqbox: plain secrets in memory, null when no vault. */
   let plain: Map<string, string> | null = null;
   let header: VaultHeader | null = null;
-  let vaultKey: CryptoKey | null = null;
+  let vaultKey: Bytes | null = null;
   /** Bumped by every lock: an operation started before it does not hand out plaintext. */
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -487,11 +400,18 @@ export function createKeyVault({ dbName, kdf, autoLockMs }: KeyVaultOptions): Ke
     timer = setTimeout(lock, autoLockMs);
   }
 
-  /** Drop the vault key and stop the timer, without a state change. */
+  /** Wipe the vault key and stop the timer, without a state change. */
   function wipe(): void {
     generation++;
     stopTimer();
+    vaultKey?.fill(0);
     vaultKey = null;
+  }
+
+  /** Keep `raw` (copied) as the vault key. */
+  function keep(raw: Bytes): void {
+    vaultKey?.fill(0);
+    vaultKey = new Uint8Array(raw);
   }
 
   function lock(): void {
@@ -504,12 +424,6 @@ export function createKeyVault({ dbName, kdf, autoLockMs }: KeyVaultOptions): Ke
     if (state === "unlocked") setState(header ? "locked" : "empty");
   }
 
-  function kdfFor(id: string): KeyVaultKdf {
-    if (configuredKdf.id === id) return configuredKdf;
-    if (id === PBKDF2_KDF_ID) return pbkdf2Kdf();
-    throw new KeyVaultError("unsupported", `Unknown KDF ${id}`);
-  }
-
   async function storage<T>(write: () => Promise<T>): Promise<T> {
     try {
       return await write();
@@ -519,39 +433,36 @@ export function createKeyVault({ dbName, kdf, autoLockMs }: KeyVaultOptions): Ke
     }
   }
 
-  /** A header wrapping `raw` under `passphrase` with the configured KDF and a fresh salt. */
-  async function sealHeader(id: string, raw: Bytes, passphrase: string): Promise<VaultHeader> {
-    const salt = randomBytes(SALT_BYTES);
-    const material = await configuredKdf.derive(
-      normalizePassphrase(passphrase),
-      salt,
-      configuredKdf.params,
-    );
-    const { wrapKey, checkKey } = await passphraseKeys(material, id);
-    const check = new Uint8Array(await crypto.subtle.sign("HMAC", checkKey, aad("check", id)));
-    return {
-      format: FORMAT,
-      id,
-      kdf: { id: configuredKdf.id, params: { ...configuredKdf.params }, salt },
-      wrap: await seal(wrapKey, raw, aad("wrap", "passphrase", id)),
-      check,
-    };
+  /** A header wrapping `raw` under `passphrase`, with a fresh salt. */
+  function sealHeader(pq: Pqbox, id: Bytes, raw: Bytes, passphrase: string): VaultHeader {
+    const salt = pq.passwordGenerateSalt();
+    const { wrapKey, checkKey } = passphraseKeys(pq, passphrase, salt, id);
+    try {
+      return {
+        id,
+        salt,
+        check: pq.hmacSha256(checkKey, ctx(LABELS.vaultCheck, id)),
+        wrap: pq.encrypt(wrapKey, raw, { aad: ctx(LABELS.vaultDekWrap, id) }),
+      };
+    } finally {
+      wrapKey.fill(0);
+      checkKey.fill(0);
+    }
   }
 
-  /** The raw vault key of `stored`, or `wrong-passphrase` / `tampered` / `unsupported`. */
-  async function openHeader(stored: VaultHeader, passphrase: string): Promise<Bytes> {
-    const normalized = normalizePassphrase(passphrase);
-    const material = await kdfFor(stored.kdf.id).derive(
-      normalized,
-      stored.kdf.salt,
-      stored.kdf.params,
-    );
-    const { wrapKey, checkKey } = await passphraseKeys(material, stored.id);
-    const ok = await crypto.subtle.verify("HMAC", checkKey, stored.check, aad("check", stored.id));
-    if (!ok) throw new KeyVaultError("wrong-passphrase", "Wrong passphrase");
-    const raw = await open(wrapKey, stored.wrap, aad("wrap", "passphrase", stored.id));
-    if (raw.length !== VAULT_KEY_BYTES) throw new KeyVaultError("tampered", "Bad vault key");
-    return raw;
+  /** The raw vault key of `stored`, or `wrong-passphrase` / `tampered`. */
+  function openHeader(pq: Pqbox, stored: VaultHeader, passphrase: string): Bytes {
+    const { wrapKey, checkKey } = passphraseKeys(pq, passphrase, stored.salt, stored.id);
+    try {
+      if (!pq.hmacSha256Verify(checkKey, ctx(LABELS.vaultCheck, stored.id), stored.check))
+        throw new KeyVaultError("wrong-passphrase", "Wrong passphrase");
+      const raw = open(pq, wrapKey, stored.wrap, ctx(LABELS.vaultDekWrap, stored.id));
+      if (raw.length !== KEY_BYTES) throw new KeyVaultError("tampered", "Bad vault key");
+      return raw;
+    } finally {
+      wrapKey.fill(0);
+      checkKey.fill(0);
+    }
   }
 
   async function readHeader(): Promise<VaultHeader | null> {
@@ -559,43 +470,61 @@ export function createKeyVault({ dbName, kdf, autoLockMs }: KeyVaultOptions): Ke
     return value === undefined ? null : parseHeader(value);
   }
 
-  async function rememberDevice(raw: Bytes, id: string): Promise<void> {
+  async function rememberDevice(pq: Pqbox, raw: Bytes, id: Bytes): Promise<void> {
     if (!backend?.persistent) return;
-    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
-      "encrypt",
-      "decrypt",
-    ]);
-    const record: DeviceRecord = { key, wrap: await seal(key, raw, aad("wrap", "device", id)) };
-    await storage(() => (backend as Backend).put(META, DEVICE_ID, record));
+    const key = pq.generateKey();
+    const record = versioned(
+      VAULT_FORMAT_VERSION,
+      key,
+      pq.encrypt(key, raw, { aad: ctx(LABELS.vaultDeviceWrap, id) }),
+    );
+    try {
+      await storage(() => (backend as Backend).put(META, DEVICE_ID, record));
+    } finally {
+      key.fill(0);
+      record.fill(0);
+    }
   }
 
   async function forgetDevice(): Promise<void> {
     if (backend) await storage(() => (backend as Backend).delete(META, DEVICE_ID));
   }
 
-  async function unlockWithDevice(stored: VaultHeader): Promise<void> {
-    const record = (await backend?.get(META, DEVICE_ID)) as Partial<DeviceRecord> | undefined;
-    if (!(record?.key instanceof CryptoKey) || !isSealed(record.wrap, VAULT_KEY_BYTES + TAG_BYTES))
-      return;
+  async function unlockWithDevice(pq: Pqbox, stored: VaultHeader): Promise<void> {
+    const record = await backend?.get(META, DEVICE_ID);
+    if (record === undefined) return;
     try {
-      const raw = await open(record.key, record.wrap, aad("wrap", "device", stored.id));
-      vaultKey = await importVaultKey(raw);
-      raw.fill(0);
+      checkVersion(record, "device record");
+      if (record.length !== DEVICE_BYTES) return;
+      const key = record.slice(1, 1 + KEY_BYTES);
+      try {
+        const raw = open(
+          pq,
+          key,
+          record.subarray(1 + KEY_BYTES),
+          ctx(LABELS.vaultDeviceWrap, stored.id),
+        );
+        keep(raw);
+        raw.fill(0);
+      } finally {
+        key.fill(0);
+      }
       setState("unlocked");
       touch();
     } catch {
-      // A device copy that does not open: ask for the passphrase
+      // A device copy that does not open, or of another format: ask for the passphrase
     }
   }
 
-  async function applyDeviceOption(raw: Bytes, id: string, options?: UnlockOptions) {
-    if (options?.rememberOnDevice === true) await rememberDevice(raw, id);
+  async function applyDeviceOption(pq: Pqbox, raw: Bytes, id: Bytes, options?: UnlockOptions) {
+    if (options?.rememberOnDevice === true) await rememberDevice(pq, raw, id);
     else if (options?.rememberOnDevice === false) await forgetDevice();
   }
 
   function load(): Promise<KeyVaultState> {
     loading ??= (async () => {
-      if (!hasCrypto()) {
+      pqbox = await loadPqbox().catch(() => null);
+      if (!pqbox) {
         setState("empty");
         return state;
       }
@@ -609,22 +538,27 @@ export function createKeyVault({ dbName, kdf, autoLockMs }: KeyVaultOptions): Ke
         return state;
       }
       setState(header ? "locked" : "empty");
-      if (header) await unlockWithDevice(header).catch(() => {});
+      if (header) await unlockWithDevice(pqbox, header).catch(() => {});
       return state;
     })();
     return loading.then(() => state);
   }
 
-  /** The vault key and header of an unlocked vault, or a `locked` error. */
-  async function unlocked(): Promise<{ key: CryptoKey; id: string; at: number }> {
+  /**
+   * The vault key and header of an unlocked vault, or a `locked` error. Use the
+   * key synchronously after {@link stillUnlocked}: a lock wipes it.
+   */
+  async function unlocked(): Promise<{ pq: Pqbox; id: Bytes; at: number }> {
     await load();
-    if (state !== "unlocked" || !vaultKey || !header)
+    if (state !== "unlocked" || !vaultKey || !header || !pqbox)
       throw new KeyVaultError("locked", "The vault is locked");
-    return { key: vaultKey, id: header.id, at: generation };
+    return { pq: pqbox, id: header.id, at: generation };
   }
 
-  function stillUnlocked(at: number): void {
-    if (at !== generation) throw new KeyVaultError("locked", "The vault was locked");
+  /** The vault key, when no lock happened since `at`. */
+  function stillUnlocked(at: number): Bytes {
+    if (at !== generation || !vaultKey) throw new KeyVaultError("locked", "The vault was locked");
+    return vaultKey;
   }
 
   async function reset(): Promise<void> {
@@ -657,7 +591,7 @@ export function createKeyVault({ dbName, kdf, autoLockMs }: KeyVaultOptions): Ke
 
     async create(passphrase, options) {
       await load();
-      if (!backend) {
+      if (!backend || !pqbox) {
         normalizePassphrase(passphrase);
         if (plain) throw new KeyVaultError("exists", "A vault exists already");
         plain = new Map();
@@ -666,11 +600,14 @@ export function createKeyVault({ dbName, kdf, autoLockMs }: KeyVaultOptions): Ke
         return;
       }
       if (state !== "empty") throw new KeyVaultError("exists", "A vault exists already");
-      const id = toHex(randomBytes(16));
-      const raw = randomBytes(VAULT_KEY_BYTES);
+      const pq = pqbox;
+      const id = pq.generateKey().slice(0, ID_BYTES);
+      const raw = pq.generateKey();
       try {
-        const sealed = await sealHeader(id, raw, passphrase);
-        const added = await storage(() => (backend as Backend).add(META, HEADER_ID, sealed));
+        const sealed = sealHeader(pq, id, raw, passphrase);
+        const added = await storage(() =>
+          (backend as Backend).add(META, HEADER_ID, encodeHeader(sealed)),
+        );
         if (!added) {
           header = await readHeader().catch(() => null);
           setState("locked");
@@ -680,46 +617,40 @@ export function createKeyVault({ dbName, kdf, autoLockMs }: KeyVaultOptions): Ke
         for (const name of await (backend as Backend).keys(SECRETS))
           await (backend as Backend).delete(SECRETS, name);
         header = sealed;
-        await applyDeviceOption(raw, id, options);
-        vaultKey = await importVaultKey(raw);
+        await applyDeviceOption(pq, raw, id, options);
+        generation++;
+        keep(raw);
       } finally {
         raw.fill(0);
       }
-      generation++;
+      // Ask the browser not to evict the vault under storage pressure (best effort)
+      void globalThis.navigator?.storage?.persist?.().catch(() => false);
       setState("unlocked");
       touch();
     },
 
     async unlock(passphrase, options) {
       await load();
-      if (!backend) {
+      if (!backend || !pqbox) {
         if (!plain) throw new KeyVaultError("no-vault", "No vault on this device");
         return;
       }
+      const pq = pqbox;
       const stored = await readHeader();
       if (!stored) {
         header = null;
         setState("empty");
         throw new KeyVaultError("no-vault", "No vault on this device");
       }
-      const raw = await openHeader(stored, passphrase);
+      const raw = openHeader(pq, stored, passphrase);
       try {
-        let current = stored;
-        // Stored with other KDF settings: rewrap with the configured ones
-        if (
-          stored.kdf.id !== configuredKdf.id ||
-          !sameParams(stored.kdf.params, configuredKdf.params)
-        ) {
-          current = await sealHeader(stored.id, raw, passphrase);
-          await storage(() => (backend as Backend).put(META, HEADER_ID, current));
-        }
-        await applyDeviceOption(raw, stored.id, options);
-        header = current;
-        vaultKey = await importVaultKey(raw);
+        await applyDeviceOption(pq, raw, stored.id, options);
+        header = stored;
+        generation++;
+        keep(raw);
       } finally {
         raw.fill(0);
       }
-      generation++;
       setState("unlocked");
       touch();
     },
@@ -729,18 +660,19 @@ export function createKeyVault({ dbName, kdf, autoLockMs }: KeyVaultOptions): Ke
 
     async changePassphrase(oldPassphrase, newPassphrase) {
       await load();
-      if (!backend) {
+      if (!backend || !pqbox) {
         if (!plain) throw new KeyVaultError("no-vault", "No vault on this device");
         normalizePassphrase(newPassphrase);
         return;
       }
+      const pq = pqbox;
       const stored = await readHeader();
       if (!stored) throw new KeyVaultError("no-vault", "No vault on this device");
       normalizePassphrase(newPassphrase);
-      const raw = await openHeader(stored, oldPassphrase);
+      const raw = openHeader(pq, stored, oldPassphrase);
       try {
-        const next = await sealHeader(stored.id, raw, newPassphrase);
-        await storage(() => (backend as Backend).put(META, HEADER_ID, next));
+        const next = sealHeader(pq, stored.id, raw, newPassphrase);
+        await storage(() => (backend as Backend).put(META, HEADER_ID, encodeHeader(next)));
         header = next;
       } finally {
         raw.fill(0);
@@ -766,12 +698,18 @@ export function createKeyVault({ dbName, kdf, autoLockMs }: KeyVaultOptions): Ke
         touch();
         return plain.get(name) ?? null;
       }
-      const { key, id, at } = await unlocked();
+      const { pq, id, at } = await unlocked();
       const record = await (backend as Backend).get(SECRETS, name);
       if (record === undefined) return null;
-      if (!isSealed(record)) throw new KeyVaultError("tampered", `Malformed record ${name}`);
-      const plainBytes = await open(key, record, aad("record", id, name));
-      stillUnlocked(at);
+      checkVersion(record, `record ${name}`);
+      if (record.length < 1 + AEAD_OVERHEAD)
+        throw new KeyVaultError("tampered", `Malformed record ${name}`);
+      const plainBytes = open(
+        pq,
+        stillUnlocked(at),
+        record.subarray(1),
+        ctx(LABELS.vaultRecord, id, utf8(name)),
+      );
       touch();
       const secret = new TextDecoder().decode(plainBytes);
       plainBytes.fill(0);
@@ -789,11 +727,13 @@ export function createKeyVault({ dbName, kdf, autoLockMs }: KeyVaultOptions): Ke
         touch();
         return;
       }
-      const { key, id, at } = await unlocked();
+      const { pq, id, at } = await unlocked();
       const bytes = utf8(secret);
-      const record = await seal(key, bytes, aad("record", id, name));
+      const record = versioned(
+        VAULT_FORMAT_VERSION,
+        pq.encrypt(stillUnlocked(at), bytes, { aad: ctx(LABELS.vaultRecord, id, utf8(name)) }),
+      );
       bytes.fill(0);
-      stillUnlocked(at);
       await storage(() => (backend as Backend).put(SECRETS, name, record));
       touch();
     },

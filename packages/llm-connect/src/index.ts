@@ -86,14 +86,8 @@ export {
   type KeyVault,
   KeyVaultError,
   type KeyVaultErrorCode,
-  type KeyVaultKdf,
-  type KeyVaultKdfParams,
   type KeyVaultOptions,
   type KeyVaultState,
-  PBKDF2_DEFAULT_ITERATIONS,
-  PBKDF2_ITERATION_BOUNDS,
-  PBKDF2_KDF_ID,
-  pbkdf2Kdf,
   type UnlockOptions,
 } from "./key-vault.js";
 export {
@@ -105,6 +99,12 @@ export {
   toLanguageCode,
 } from "./language.js";
 export { createModel, loadModel, type ModelOptions, providerNameOf } from "./model.js";
+export {
+  LABELS,
+  SEALED_FORMAT_VERSION,
+  VAULT_ARGON2ID,
+  VAULT_FORMAT_VERSION,
+} from "./pqbox.js";
 export {
   anthropicBaseUrl,
   baseUrlOf,
@@ -128,6 +128,7 @@ export {
   resolveAlias,
 } from "./registry.js";
 export {
+  isSealedRecord,
   type SealedRecord,
   type SealedStore,
   type SealedStoreOptions,
