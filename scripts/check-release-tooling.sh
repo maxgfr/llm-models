@@ -33,8 +33,10 @@ git push -q origin main --tags
 ln -s "$ROOT/node_modules" node_modules
 cd packages/example
 printf '%s\n' '{"extends":"semantic-release-monorepo","branches":["main"],"plugins":["@semantic-release/commit-analyzer","@semantic-release/release-notes-generator"]}' > .releaserc.json
-node "$ROOT/node_modules/semantic-release/bin/semantic-release.js" --dry-run --no-ci > "$TMP/release.log" 2>&1 || { cat "$TMP/release.log"; exit 1; }
-grep -q 'next release version is 1.0.1' "$TMP/release.log"
+# The fixture is on main; the outer Actions environment describes the PR branch.
+# Do not pass that environment (or any credentials) into the fixture release.
+env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMP" node "$ROOT/node_modules/semantic-release/bin/semantic-release.js" --dry-run --no-ci > "$TMP/release.log" 2>&1 || { cat "$TMP/release.log"; exit 1; }
+grep -q 'next release version is 1.0.1' "$TMP/release.log" || { cat "$TMP/release.log"; exit 1; }
 NPM_CONFIG_WORKSPACES_UPDATE=false node "$ROOT/node_modules/npm/bin/npm-cli.js" version 1.0.1 --no-git-tag-version --ignore-scripts
 node "$ROOT/node_modules/npm/bin/npm-cli.js" pack --ignore-scripts --json --pack-destination "$TMP" > "$TMP/pack.json"
 tar -tf "$TMP/example-release-fixture-1.0.1.tgz" | grep -q 'package/index.js'
