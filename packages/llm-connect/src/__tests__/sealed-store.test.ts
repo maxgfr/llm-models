@@ -229,15 +229,18 @@ describe("sealedStore", () => {
 
   it("says when the write was refused (quota)", async () => {
     const store = sealedStore({ dbName: "app-secrets" });
-    await store.set("warm-up", "x");
+    await store.set("token", "original");
     const original = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = () => {
       throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
     };
     try {
       expect(await store.set("token", SECRET)).toBe(false);
+      expect(await store.get("token")).toBe("original");
     } finally {
       IDBObjectStore.prototype.put = original;
     }
+    expect(await store.set("token", SECRET)).toBe(true);
+    expect(await store.get("token")).toBe(SECRET);
   });
 });
