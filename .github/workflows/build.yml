@@ -14,6 +14,12 @@ jobs:
           bun-version: latest
       - name: Install
         run: bun install --frozen-lockfile
+      - name: Set up Node.js for release smoke test
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+      - name: Check release tooling without publishing
+        run: bash scripts/check-release-tooling.sh
       - name: Build packages
         run: bun run build:all
       - name: Test binary compilation

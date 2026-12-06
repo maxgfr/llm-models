@@ -30,6 +30,10 @@
   "overrides": {
     "@semantic-release/commit-analyzer": "13.0.1",
     "@semantic-release/npm": "13.2.0",
-    "@semantic-release/release-notes-generator": "14.1.1"
+    "@semantic-release/release-notes-generator": "14.1.1",
+    "tempy": "3.2.0"
+  },
+  "patchedDependencies": {
+    "semantic-release-monorepo@8.0.2": "patches/semantic-release-monorepo@8.0.2.patch"
   }
 }
