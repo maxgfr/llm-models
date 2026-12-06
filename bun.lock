@@ -21,10 +21,10 @@
     },
     "packages/llm-connect": {
       "name": "llm-connect",
-      "version": "3.0.3",
+      "version": "3.0.4",
       "dependencies": {
         "llm-models": "workspace:^",
-        "pqbox": "^1.2.0",
+        "pqbox": "^1.2.1",
       },
       "devDependencies": {
         "@ai-sdk/anthropic": "^4.0.112",
@@ -87,7 +87,7 @@
     },
     "packages/llm-models": {
       "name": "llm-models",
-      "version": "1.16.4",
+      "version": "1.16.5",
       "bin": {
         "llm-models": "bin/llm-models.js",
       },
@@ -874,7 +874,7 @@
 
     "platform": ["platform@1.3.6", "", {}, "sha512-fnWVljUchTro6RiCFvCXBbNhJc2NijN7oIQxbwsyL0buWJPG85v81ehlHI9fXrJsMNgTofEoWIQeClKpgxFLrg=="],
 
-    "pqbox": ["pqbox@1.2.0", "", {}, "sha512-6iyJc+HYpmoKGi4nbKcas1NxUQhY1/0C97LeQ3eDKEV0VNum72LVPlO3UQatoukENL0+jATnADYJaQa4nnwdEg=="],
+    "pqbox": ["pqbox@1.2.1", "", {}, "sha512-QoFtmDOL+aheeJvzvRQk8GGzrSyb2tYGH7xFvJLn+dBHYLT1z8cwAHsPKs+FHSNfb19TxTCDJl1tVFUAEdheMg=="],
 
     "pretty-format": ["pretty-format@27.5.1", "", { "dependencies": { "ansi-regex": "^5.0.1", "ansi-styles": "^5.0.0", "react-is": "^17.0.1" } }, "sha512-Qb1gy5OrP5+zDf2Bvnzdl3jsTf1qXVMazbvCoKhtKqVs4/YK4ozX4gKQJJVyNe+cajNPn0KoC0MC3FUmaHWEmQ=="],
 

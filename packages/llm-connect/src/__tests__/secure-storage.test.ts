@@ -165,7 +165,7 @@ describe("secureStorage", () => {
     bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 1;
     stores.session.setItem("prefs-key", btoa(String.fromCharCode(...bytes)));
     expect(await secureStorage(options).loadDraft?.()).toMatchObject({ apiKey: "" });
-    // The JSON format of llm-connect 2.11 (AES-GCM) is not read
+    // The malformed historical JSON record cannot be read
     stores.session.setItem("prefs-key", JSON.stringify({ v: 2, iv: "AAAA", ciphertext: "AAAA" }));
     expect(await secureStorage(options).loadDraft?.()).toMatchObject({ apiKey: "" });
   });

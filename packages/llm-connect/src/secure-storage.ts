@@ -1,4 +1,4 @@
-import { type SealedRecord, sealedStore } from "./sealed-store.js";
+import { sealedStore } from "./sealed-store.js";
 import { isConfigured } from "./settings.js";
 import {
   readPrefs,
@@ -63,11 +63,22 @@ export function secureStorage<E extends object = object>({
   let memoryKey: string | null = null;
   const sealed = sealedStore({ dbName });
 
-  function sessionSecret(): SealedRecord | undefined {
+  function sessionSecret(): unknown {
     const raw = readWeb("sessionStorage", sessionKey);
     if (!raw) return undefined;
-    // The sealed record (version byte first) in base64; `unseal` refuses any other version
+    // Historical tab-only copies were JSON with base64 fields. Preserve their exact version;
+    // new copies are a versioned PQBox record encoded as base64.
     try {
+      if (raw.startsWith("{")) {
+        const legacy = JSON.parse(raw) as { v?: unknown; iv?: unknown; ciphertext?: unknown };
+        if (typeof legacy.iv !== "string" || typeof legacy.ciphertext !== "string")
+          return undefined;
+        return {
+          ...(legacy.v !== undefined ? { v: legacy.v } : {}),
+          iv: fromBase64(legacy.iv),
+          ciphertext: fromBase64(legacy.ciphertext).buffer,
+        };
+      }
       return fromBase64(raw);
     } catch {
       return undefined;
@@ -77,9 +88,20 @@ export function secureStorage<E extends object = object>({
   async function readKey(rememberKey: boolean): Promise<string> {
     if (!sealed.available) return "";
     // A record of another format rejects (SealedStoreError "unsupported") rather than read as absent
+    const previous = readWeb("sessionStorage", sessionKey);
     const key = rememberKey
       ? await sealed.get(API_KEY_ID)
       : await sealed.unseal(API_KEY_ID, sessionSecret());
+    if (!rememberKey && key !== null && previous?.startsWith("{")) {
+      try {
+        const upgraded = toBase64(await sealed.seal(API_KEY_ID, key));
+        // Do not replace a copy that changed across the asynchronous sealing step.
+        if (readWeb("sessionStorage", sessionKey) === previous)
+          writeWeb("sessionStorage", sessionKey, upgraded);
+      } catch {
+        // The old authenticated copy is still there; retry next load.
+      }
+    }
     // Tampered or undecryptable (the encryption key was cleared): ask for the key again
     return key ?? "";
   }
@@ -93,14 +115,22 @@ export function secureStorage<E extends object = object>({
 
   /** Whether the key will survive a reload (no key to keep counts as kept). */
   async function writeKey(apiKey: string, rememberKey: boolean): Promise<boolean> {
-    removeWeb("sessionStorage", sessionKey);
     if (!sealed.available) return !apiKey;
-    if (!apiKey || !rememberKey) await sealed.delete(API_KEY_ID);
-    if (!apiKey) return true;
-    if (rememberKey) return sealed.set(API_KEY_ID, apiKey);
+    if (!apiKey) {
+      await sealed.delete(API_KEY_ID);
+      removeWeb("sessionStorage", sessionKey);
+      return true;
+    }
+    if (rememberKey) {
+      const saved = await sealed.set(API_KEY_ID, apiKey);
+      if (saved) removeWeb("sessionStorage", sessionKey);
+      return saved;
+    }
     try {
       const secret = await sealed.seal(API_KEY_ID, apiKey);
-      return writeWeb("sessionStorage", sessionKey, toBase64(secret));
+      const saved = writeWeb("sessionStorage", sessionKey, toBase64(secret));
+      if (saved) await sealed.delete(API_KEY_ID);
+      return saved;
     } catch {
       // IndexedDB blocked or full: the key lasts for this page
       return false;
@@ -123,9 +153,14 @@ export function secureStorage<E extends object = object>({
     async save(settings, { rememberKey }) {
       await refuseForeignKey();
       const { apiKey, ...prefs } = settings;
+      const previous = readWeb("localStorage", prefsKey);
       const stored = writeWeb("localStorage", prefsKey, JSON.stringify({ ...prefs, rememberKey }));
       memoryKey = apiKey;
-      return (await writeKey(apiKey, rememberKey)) && stored;
+      if (!stored) return false;
+      const kept = await writeKey(apiKey, rememberKey);
+      // If replacement fails, preserve both the old secret and the preference that selects it.
+      if (!kept && previous !== null) writeWeb("localStorage", prefsKey, previous);
+      return kept;
     },
     async clear() {
       memoryKey = null;

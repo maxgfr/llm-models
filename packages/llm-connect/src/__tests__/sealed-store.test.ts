@@ -114,7 +114,7 @@ describe("sealedStore", () => {
     expect(await store.get("token")).toBeNull();
   });
 
-  it("reads records of llm-connect 2.11 and earlier (AES-GCM) as absent, and refuses any other version", async () => {
+  it("reads unreadable historical records as absent, and refuses any other version", async () => {
     const store = sealedStore({ dbName: "app-secrets" });
     const record = await store.seal("token", SECRET);
     // 2.11 stored { v: 2, iv, ciphertext } and before that { iv, ciphertext }
