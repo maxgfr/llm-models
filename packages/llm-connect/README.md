@@ -437,7 +437,7 @@ these requests and for `fallbackUrl`.
 - without IndexedDB or WebAssembly (some private modes, or a Content-Security-Policy without
   `'wasm-unsafe-eval'`), the key lasts for the page, in memory;
 - `clear()` removes the preferences, the ciphertext and the encryption key.
-- a key saved by llm-connect 2.11 or earlier (AES-GCM) is not read: the form asks for it again.
+- a key saved by llm-connect 2.11 or earlier (AES-GCM) is read and re-sealed on first successful use. The previous record remains intact if the PQBox write fails. New saves use PQBox only.
 - a key sealed in a format this version does not read (another version byte, from a newer
   llm-connect) is not taken for a missing one: `load`, `loadDraft` and `save` reject with a
   `SealedStoreError` whose `code` is `unsupported`, and nothing overwrites or deletes it but
@@ -484,6 +484,7 @@ await secrets.delete("github-token");
   found) instead of reading as absent, and `set` rejects the same way rather than overwrite it;
   only `delete(name)` or `destroy()` remove it.
 
+- Historical AES-GCM records from 2.x are supported only for reading; `get` migrates them after authentication, never overwriting a record changed by another tab. The historical key remains until explicit destruction because other saved or tab-only copies may still need it.
 - XChaCha20-Poly1305 (pqbox) under a random 256-bit key kept in the IndexedDB database `dbName`, a
   fresh 192-bit nonce on every write, and the name bound as additional data: a record copied under
   another name does not open.

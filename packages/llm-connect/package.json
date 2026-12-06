@@ -104,7 +104,7 @@
   },
   "dependencies": {
     "llm-models": "workspace:^",
-    "pqbox": "^1.2.0"
+    "pqbox": "^1.2.1"
   },
   "peerDependencies": {
     "ai": "^7.0.0",

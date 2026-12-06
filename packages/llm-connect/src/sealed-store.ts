@@ -63,13 +63,14 @@ export interface SealedStore {
    * Open a record from `seal`; null when absent or it does not open. Rejects with a
    * {@link SealedStoreError} `unsupported` for a record or key of another format.
    */
-  unseal(name: string, record: SealedRecord | undefined): Promise<string | null>;
+  unseal(name: string, record: unknown): Promise<string | null>;
   /** Remove every value and the key: whatever was sealed with it no longer opens. */
   destroy(): Promise<void>;
 }
 
 const STORE = "kv";
 const DATA_KEY_ID = "data-key";
+const LEGACY_KEY_ID = "crypto-key";
 const KEY_BYTES = 32;
 
 function hasStorage(): boolean {
@@ -111,14 +112,22 @@ export class SealedStoreError extends Error {
 /**
  * The version byte of a stored value of another format: bytes whose first byte
  * is not {@link SEALED_FORMAT_VERSION}. Null for absent or malformed values, and
- * for the `{ iv, ciphertext }` objects of llm-connect 2.x, which stay read as
- * absent (the form asks for the key again).
+ * for the historical AES-GCM objects, which can be read and migrated.
  */
 function foreignVersion(value: unknown): number | null {
   const bytes = toBytes(value);
-  return bytes && bytes.length > 0 && bytes[0] !== SEALED_FORMAT_VERSION
-    ? (bytes[0] as number)
-    : null;
+  if (bytes && bytes.length > 0 && bytes[0] !== SEALED_FORMAT_VERSION) return bytes[0] as number;
+  if (
+    value &&
+    typeof value === "object" &&
+    "v" in value &&
+    "iv" in value &&
+    "ciphertext" in value
+  ) {
+    const version = value.v;
+    if (version !== undefined && version !== 2) return typeof version === "number" ? version : 0;
+  }
+  return null;
 }
 
 /** Throws `unsupported` when `value` is a record or key of another format. */
@@ -150,6 +159,44 @@ export class SealedStoreUnavailable extends Error {
     super("No IndexedDB or WebAssembly to seal secrets with");
     this.name = "SealedStoreUnavailable";
   }
+}
+
+/** Read-only compatibility with llm-connect 2.x. New writes always use PQBox. */
+interface LegacyRecord {
+  v?: 2;
+  iv: Uint8Array<ArrayBuffer>;
+  ciphertext: Uint8Array<ArrayBuffer>;
+}
+
+function legacyRecord(value: unknown): LegacyRecord | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as { v?: unknown; iv?: unknown; ciphertext?: unknown };
+  if (record.v !== undefined && record.v !== 2) return undefined;
+  const iv = toBytes(record.iv);
+  if (
+    !iv ||
+    iv.length !== 12 ||
+    Object.prototype.toString.call(record.ciphertext) !== "[object ArrayBuffer]"
+  )
+    return undefined;
+  const ciphertext = new Uint8Array(record.ciphertext as ArrayBuffer);
+  if (ciphertext.length < 16) return undefined;
+  return {
+    ...(record.v === 2 ? { v: 2 as const } : {}),
+    iv: new Uint8Array(iv),
+    ciphertext: new Uint8Array(ciphertext),
+  };
+}
+
+// Only compare public ciphertext bytes when upgrading a particular record.
+function sameLegacy(a: LegacyRecord, b: LegacyRecord): boolean {
+  return (
+    a.v === b.v &&
+    a.iv.length === b.iv.length &&
+    a.ciphertext.length === b.ciphertext.length &&
+    a.iv.every((byte, i) => byte === b.iv[i]) &&
+    a.ciphertext.every((byte, i) => byte === b.ciphertext[i])
+  );
 }
 
 export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
@@ -229,9 +276,32 @@ export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
     }
   }
 
-  async function unseal(name: string, record: SealedRecord | undefined): Promise<string | null> {
+  async function openLegacy(name: string, record: LegacyRecord): Promise<string | null> {
+    try {
+      const key = await idbGet<CryptoKey>(LEGACY_KEY_ID);
+      if (!key || key.algorithm.name !== "AES-GCM" || !key.usages.includes("decrypt")) return null;
+      // Historical v2 records bound the name; v1 had no AAD. Never fall back between them.
+      const params: AesGcmParams = {
+        name: "AES-GCM",
+        iv: record.iv,
+        ...(record.v === 2 ? { additionalData: encoder.encode(name) } : {}),
+      };
+      const plaintext = new Uint8Array(await crypto.subtle.decrypt(params, key, record.ciphertext));
+      try {
+        return new TextDecoder("utf-8", { fatal: true }).decode(plaintext);
+      } finally {
+        plaintext.fill(0);
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  async function unseal(name: string, record: unknown): Promise<string | null> {
     if (!available) return null;
     refuseForeign(record, "sealed value");
+    const legacy = legacyRecord(record);
+    if (legacy) return openLegacy(name, legacy);
     if (!isSealedRecord(record)) return null;
     // A copy of this realm (IndexedDB may return bytes from another one)
     const bytes = toBytes(record) as Uint8Array;
@@ -278,7 +348,29 @@ export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
     async get(name) {
       if (!available) return null;
       try {
-        return await unseal(name, await idbGet<SealedRecord>(name));
+        const stored = await idbGet<unknown>(name);
+        const legacy = legacyRecord(stored);
+        const value = await unseal(name, stored);
+        if (legacy && value !== null) {
+          // Encrypt first, then replace only the exact record that was read. Keep the historical
+          // CryptoKey because other records (or tab-only copies) may still need it. On failure
+          // leave the old record intact and retry later.
+          try {
+            const upgraded = await seal(name, value);
+            await withStore("readwrite", (s) => {
+              const current = s.get(name);
+              current.onsuccess = () => {
+                const previous = legacyRecord(current.result);
+                if (previous && sameLegacy(previous, legacy)) s.put(upgraded, name);
+              };
+              return current;
+            });
+          } catch (error) {
+            if (error instanceof SealedStoreError) throw error;
+            // Storage unavailable/full: the authenticated legacy value is still readable.
+          }
+        }
+        return value;
       } catch (error) {
         if (error instanceof SealedStoreError) throw error;
         return null;
