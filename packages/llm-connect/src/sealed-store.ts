@@ -333,8 +333,14 @@ export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
     await withStore("readwrite", (s) => {
       const existing = s.get(name);
       existing.onsuccess = () => {
-        if (foreignVersion(existing.result) !== null) foreign = existing.result;
-        else s.put(record, name);
+        try {
+          if (foreignVersion(existing.result) !== null) foreign = existing.result;
+          else s.put(record, name);
+        } catch {
+          // A synchronous quota failure in an event handler would otherwise escape
+          // as an uncaught page error. Abort to reject the awaiting transaction.
+          s.transaction.abort();
+        }
       };
       return existing;
     });
@@ -360,8 +366,12 @@ export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
             await withStore("readwrite", (s) => {
               const current = s.get(name);
               current.onsuccess = () => {
-                const previous = legacyRecord(current.result);
-                if (previous && sameLegacy(previous, legacy)) s.put(upgraded, name);
+                try {
+                  const previous = legacyRecord(current.result);
+                  if (previous && sameLegacy(previous, legacy)) s.put(upgraded, name);
+                } catch {
+                  s.transaction.abort();
+                }
               };
               return current;
             });
