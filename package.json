@@ -14,7 +14,7 @@
     "typecheck": "bun run --filter \"./packages/*\" typecheck"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.9",
+    "@biomejs/biome": "^2.6.10",
     "@semantic-release/commit-analyzer": "^13.0.1",
     "@semantic-release/exec": "^7.1.0",
     "@semantic-release/git": "^11.0.1",
@@ -23,7 +23,7 @@
     "@semantic-release/release-notes-generator": "^14.1.1",
     "bun-types": "^1.4.5",
     "npm": "^12.2.3",
-    "semantic-release": "^26.0.1",
+    "semantic-release": "^26.0.2",
     "semantic-release-monorepo": "^8.0.2",
     "typescript": "^7.0.2"
   },
