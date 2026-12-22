@@ -11,14 +11,14 @@ inputs:
     description: "Command to run (find, cost, cheapest, compare, recommend, stats)"
     required: true
   args:
-    description: "Arguments for the command"
+    description: "Arguments for the command, split on spaces; quote a value that holds some (-s \"claude opus\"). Nothing is expanded or run: $, ;, | and an apostrophe inside a word are plain text."
     required: false
     default: ""
   max-budget:
-    description: "Maximum total cost budget (USD). Fails the step if any model exceeds this."
+    description: "Maximum total cost budget (USD), for the cost command. Fails the step if any model exceeds this, or if the output holds no cost."
     required: false
   fail-on-deprecated:
-    description: "Fail if any matched model is deprecated (true/false)"
+    description: "Fail if any matched model is deprecated, or if the status of the models cannot be read (true/false)"
     required: false
     default: "false"
   node-version:
@@ -44,9 +44,29 @@ runs:
     - name: Run llm-models
       id: run
       shell: bash
+      # Inputs reach the scripts as environment variables, never as ${{ }} in `run`:
+      # pasted there they are shell code.
+      env:
+        LLM_MODELS_COMMAND: ${{ inputs.command }}
+        LLM_MODELS_ARGS: ${{ inputs.args }}
       run: |
+        # Split into words, separated by NUL. A quote opens a value at the start of a word
+        # or after "=", and closes it at the end of the word; any other quote is a character.
+        ARGS=()
+        while IFS= read -r -d '' WORD; do ARGS+=("$WORD"); done < <(node -e '
+          const text = process.env.LLM_MODELS_COMMAND + " " + process.env.LLM_MODELS_ARGS;
+          const word = /([^\s"\x27=]*=)?(?:"([^"]*)"|\x27([^\x27]*)\x27)(?=\s|$)|\S+/g;
+          for (const [all, name = "", double, single] of text.matchAll(word)) {
+            const quoted = double ?? single;
+            process.stdout.write((quoted === undefined ? all : name + quoted) + "\0");
+          }
+        ')
+
         # stderr (warnings, diagnostics) stays in the log: mixing it in would break the JSON.
-        RESULT=$(npx -y llm-models@latest ${{ inputs.command }} ${{ inputs.args }} --json)
+        STATUS=0
+        RESULT=$(npx -y llm-models@latest "${ARGS[@]}" --json 2> "$RUNNER_TEMP/llm-models-stderr.txt") || STATUS=$?
+        cat "$RUNNER_TEMP/llm-models-stderr.txt" >&2
+        [ "$STATUS" -eq 0 ] || exit "$STATUS"
         echo "result<<EOF" >> $GITHUB_OUTPUT
         echo "$RESULT" >> $GITHUB_OUTPUT
         echo "EOF" >> $GITHUB_OUTPUT
@@ -78,8 +98,12 @@ runs:
             process.exit(1);
           }
           const items = Array.isArray(data) ? data : [data];
+          if (items.length === 0 || items.some((item) => typeof item?.total_cost_usd !== 'number')) {
+            console.error('max-budget needs the output of the cost command: this one holds no total cost');
+            process.exit(1);
+          }
           for (const item of items) {
-            if (item.total_cost_usd && item.total_cost_usd > budget) {
+            if (item.total_cost_usd > budget) {
               console.error('Budget exceeded: ' + item.model + ' costs \$' + item.total_cost_usd.toFixed(4) + ' (budget: \$' + budget + ')');
               process.exit(1);
             }
@@ -94,10 +118,21 @@ runs:
         node -e "
           const fs = require('fs');
           const data = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/llm-models-result.json', 'utf-8'));
-          const items = Array.isArray(data) ? data : [data];
-          const deprecated = items.filter(m => m.status === 'deprecated');
+          // compare wraps its models in an object
+          const items = Array.isArray(data) ? data : Array.isArray(data?.models) ? data.models : [data];
+          const deprecated = items.filter(m => m?.status === 'deprecated');
           if (deprecated.length > 0) {
-            console.error('Deprecated models found: ' + deprecated.map(m => m.id).join(', '));
+            console.error('Deprecated models found: ' + deprecated.map(m => m.id ?? m.model).join(', '));
+            process.exit(1);
+          }
+          // A full model omits the status when none is published; anything else without one says nothing.
+          if (items.some(m => typeof m !== 'object' || m === null || !('status' in m || 'capabilities' in m))) {
+            console.error('fail-on-deprecated: this output does not carry the status of the models');
+            process.exit(1);
+          }
+          const warnings = fs.readFileSync(process.env.RUNNER_TEMP + '/llm-models-stderr.txt', 'utf-8');
+          if (/API unavailable .* showing .* data only/.test(warnings)) {
+            console.error('fail-on-deprecated: a source is unavailable, so a deprecation may be missing. Run it again later');
             process.exit(1);
           }
           console.log('No deprecated models found');

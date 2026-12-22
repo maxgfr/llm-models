@@ -70,8 +70,9 @@ jobs:
         working-directory: packages/llm-models
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version_after.outputs.version }}
         run: |
-          tag="v${{ steps.version_after.outputs.version }}"
+          tag="v$VERSION"
           if ! gh release view "$tag" >/dev/null 2>&1; then
             echo "new_release=false" >> $GITHUB_OUTPUT
             echo "ℹ️ No GitHub release $tag"
@@ -87,9 +88,11 @@ jobs:
       # the latest llm-models release on every run, so it never lags behind (llm-connect tags are
       # llm-connect-v*, never touched here).
       - name: Move the llm-models major tag
+        env:
+          VERSION: ${{ steps.version_after.outputs.version }}
         run: |
           git fetch --tags --force
-          TAG="v${{ steps.version_after.outputs.version }}"
+          TAG="v$VERSION"
           if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
             echo "No tag $TAG"
             exit 0
@@ -119,8 +122,9 @@ jobs:
       - name: Keep the llm-models release as Latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version_after.outputs.version }}
         run: |
-          TAG="v${{ steps.version_after.outputs.version }}"
+          TAG="v$VERSION"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --latest
             echo "$TAG is the Latest release"
