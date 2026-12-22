@@ -16,7 +16,8 @@ browser.
   then run on WebGPU or WebAssembly. Its connection test is the download, with progress.
 - **The catalog comes from [llm-models](https://github.com/maxgfr/llm-models/tree/main/packages/llm-models)**, built live in the browser
   (`liveCatalog`) with a static `models.json` as fallback, and a recommended model per provider.
-- **The key never sits in clear text**: `secureStorage` encrypts it with XChaCha20-Poly1305,
+- **The key is not stored in clear text**: `secureStorage` encrypts it with XChaCha20-Poly1305
+  under a key kept in the same browser storage (see [what that stops](#storage)),
   `createKeyVault` keeps the keys of several providers behind a passphrase (key derived with
   Argon2id), all through [pqbox](https://github.com/maxgfr/pqbox), and a custom endpoint must be
   https (plain http only on this machine).
@@ -445,9 +446,10 @@ these requests and for `fallbackUrl`.
 
 The key never appears in clear in cookies, `localStorage`, `sessionStorage` or IndexedDB, and a
 copy of `sessionStorage` alone is opaque. The encryption key sits in the same browser profile,
-though: script running in the page (an XSS) can read it and decrypt, and so can whoever copies the
-whole profile. A strict Content-Security-Policy protects against the first, a passphrase (the
-[key vault](#key-vault)) against both.
+though: script running in the page (an XSS) can read it and decrypt, so can any other page of the
+same origin (on `<user>.github.io`, every project site of that user), and so can whoever copies the
+whole profile. A strict Content-Security-Policy protects against the first only; a passphrase (the
+[key vault](#key-vault)) protects the stored key against all three.
 
 pqbox is imported on first use (its WebAssembly module, embedded in the package, is about 0.5 MB):
 an app that never stores a secret does not load it. Pages with a Content-Security-Policy need
