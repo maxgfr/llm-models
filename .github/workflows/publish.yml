@@ -111,10 +111,14 @@ jobs:
       - name: Release llm-connect
         working-directory: packages/llm-connect
         run: |
-          if npm view llm-connect version >/dev/null 2>&1; then
+          if ERROR=$(npm view llm-connect version 2>&1 >/dev/null); then
             bun run release
-          else
+          elif grep -q E404 <<< "$ERROR"; then
             echo "::notice::llm-connect is not on npm yet; publish its first version by hand"
+          else
+            # The registry did not answer: fail, so that the release is not skipped unnoticed
+            echo "$ERROR" >&2
+            exit 1
           fi
 
       # The Marketplace lists the GitHub Action (action.yml, released as v*) from the Latest release:
