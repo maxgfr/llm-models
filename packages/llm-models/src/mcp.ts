@@ -25,6 +25,17 @@ function json(value: unknown): ToolResult {
   return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
 }
 
+/** A media list, saying which services it lacks; a failure when they leave it empty. */
+function mediaList(all: unknown[], shown: unknown[], missing: string[]): ToolResult {
+  if (missing.length === 0) return json(shown);
+  const note = `Unavailable: ${missing.join(", ")}`;
+  if (all.length === 0) return failure(note);
+  const result = json(shown);
+  return {
+    content: [...result.content, { type: "text", text: `${note}. The list is incomplete.` }],
+  };
+}
+
 function failure(message: string): ToolResult {
   return { content: [{ type: "text", text: message }], isError: true };
 }
@@ -237,9 +248,13 @@ export function createMcpServer(): McpServer {
       },
     },
     async ({ provider, operation, search, limit: max }) => {
-      const all = await listVideoModels(provider ? { providers: [provider] } : {});
+      const missing: string[] = [];
+      const all = await listVideoModels({
+        ...(provider ? { providers: [provider] } : {}),
+        onSourceError: (source, error) => missing.push(`${source} (${error.message})`),
+      });
       const found = filterVideoModels(all, { provider, operation, query: search });
-      return json(max === 0 ? found : found.slice(0, max ?? 20));
+      return mediaList(all, max === 0 ? found : found.slice(0, max ?? 20), missing);
     },
   );
 
@@ -256,9 +271,13 @@ export function createMcpServer(): McpServer {
       },
     },
     async ({ provider, operation, search, limit: max }) => {
-      const all = await listImageModels(provider ? { providers: [provider] } : {});
+      const missing: string[] = [];
+      const all = await listImageModels({
+        ...(provider ? { providers: [provider] } : {}),
+        onSourceError: (source, error) => missing.push(`${source} (${error.message})`),
+      });
       const found = filterImageModels(all, { provider, operation, query: search });
-      return json(max === 0 ? found : found.slice(0, max ?? 20));
+      return mediaList(all, max === 0 ? found : found.slice(0, max ?? 20), missing);
     },
   );
 
@@ -274,9 +293,13 @@ export function createMcpServer(): McpServer {
       },
     },
     async ({ provider, search, limit: max }) => {
-      const all = await listSpeechModels(provider ? { providers: [provider] } : {});
+      const missing: string[] = [];
+      const all = await listSpeechModels({
+        ...(provider ? { providers: [provider] } : {}),
+        onSourceError: (source, error) => missing.push(`${source} (${error.message})`),
+      });
       const found = filterSpeechModels(all, { provider, query: search });
-      return json(max === 0 ? found : found.slice(0, max ?? 20));
+      return mediaList(all, max === 0 ? found : found.slice(0, max ?? 20), missing);
     },
   );
 

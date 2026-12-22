@@ -227,10 +227,15 @@ export function slimCatalog(source: CatalogSource, options: SlimCatalogOptions =
 
 export interface BuildSlimCatalogOptions extends SlimCatalogOptions, FetchOptions {}
 
-/** Fetch models.dev and OpenRouter, then build the slim catalog (see {@link slimCatalog}). */
+/** Fetch models.dev and OpenRouter, then build the slim catalog (see {@link slimCatalog}). Throws without models.dev. */
 export async function buildSlimCatalog(
   options: BuildSlimCatalogOptions = {},
 ): Promise<SlimCatalog> {
   const { fetch, ...catalogOptions } = options;
-  return slimCatalog(await fetchUnifiedData({ fetch }), catalogOptions);
+  const source = await fetchUnifiedData({ fetch });
+  // Providers come from models.dev alone: without it the catalog would be a valid, empty one.
+  if (Object.keys(source.modelsDevData).length === 0) {
+    throw new Error("models.dev is unavailable and not cached: the catalog cannot be built");
+  }
+  return slimCatalog(source, catalogOptions);
 }

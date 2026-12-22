@@ -25,7 +25,7 @@ import {
   type ImageProviderId,
 } from "../image.js";
 import type { ModelsDevResponse } from "../types.js";
-import { inputProperties, type Json, settle, videoMatchKey } from "./video.js";
+import { inputProperties, type Json, type SourceOptions, settler, videoMatchKey } from "./video.js";
 
 const RATIO = /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/;
 const DAY = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10);
@@ -343,7 +343,7 @@ export function enrichImageModel(model: ImageModel, known: readonly ImageModel[]
   return filled;
 }
 
-export interface ListImageModelsOptions extends FetchOptions {
+export interface ListImageModelsOptions extends SourceOptions {
   /** The services to list (default: every one that needs no key, plus those given a key). */
   providers?: readonly ImageProviderId[];
   /** A Replicate token, to list its text-to-image collection. */
@@ -360,7 +360,7 @@ export interface ListImageModelsOptions extends FetchOptions {
  * catalog, OpenAI's, Google's and xAI's from models.dev (their settings filled
  * from the same model at OpenRouter or the Gateway), OpenAI's and Google's own
  * lists and Replicate's collection when given a key. A source that fails is
- * skipped (with `--verbose`, logged): the others still answer.
+ * skipped and given to `onSourceError`: the others still answer.
  */
 export async function listImageModels(options: ListImageModelsOptions = {}): Promise<ImageModel[]> {
   const wanted = new Set<ImageProviderId>(
@@ -368,6 +368,7 @@ export async function listImageModels(options: ListImageModelsOptions = {}): Pro
       IMAGE_PROVIDERS.filter((p) => p !== "replicate" || options.replicateApiToken),
   );
   const fetchOptions: FetchOptions = options.fetch ? { fetch: options.fetch } : {};
+  const settle = settler(options);
   const direct = wanted.has("openai") || wanted.has("google") || wanted.has("xai");
   // The aggregators also fill the direct providers' settings.
   const needsAggregators = wanted.has("openrouter") || wanted.has("gateway") || direct;

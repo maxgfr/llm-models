@@ -419,17 +419,27 @@ export function enrichVideoModel(model: VideoModel, known: readonly VideoModel[]
   return filled;
 }
 
-/** The list `run` gives, or none when it fails (with `--verbose`, logged): one source down must not take the others with it. */
-export async function settle<T>(label: string, run: () => Promise<T[]>): Promise<T[]> {
-  try {
-    return await run();
-  } catch (error) {
-    debug(`${label}: ${error instanceof Error ? error.message : String(error)}`);
-    return [];
-  }
+/** Options of the lists that read several services. */
+export interface SourceOptions extends FetchOptions {
+  /** Called for each service that could not be read, so a missing list is not taken for an empty one. */
+  onSourceError?: (source: string, error: Error) => void;
 }
 
-export interface ListVideoModelsOptions extends FetchOptions {
+/** Runs one service's request: its list, or none when it fails, reported to `onSourceError` (and with `--verbose`, logged). */
+export function settler({ onSourceError }: SourceOptions) {
+  return async <T>(label: string, run: () => Promise<T[]>): Promise<T[]> => {
+    try {
+      return await run();
+    } catch (cause) {
+      const error = cause instanceof Error ? cause : new Error(String(cause));
+      debug(`${label}: ${error.message}`);
+      onSourceError?.(label, error);
+      return [];
+    }
+  };
+}
+
+export interface ListVideoModelsOptions extends SourceOptions {
   /** The services to list (default: every one that needs no key, plus those given a key). */
   providers?: readonly VideoProviderId[];
   /** A Gemini API key, to list the Veo models it can call. */
@@ -443,7 +453,7 @@ export interface ListVideoModelsOptions extends FetchOptions {
  * Gateway's (with their settings and prices), fal.ai's catalog, xAI's and
  * Google's from models.dev (their settings filled from the same model at
  * OpenRouter or the Gateway), Google's own list and Replicate's collection when
- * given a key. A source that fails is skipped (with `--verbose`, logged): the
+ * given a key. A source that fails is skipped and given to `onSourceError`: the
  * others still answer.
  */
 export async function listVideoModels(options: ListVideoModelsOptions = {}): Promise<VideoModel[]> {
@@ -452,6 +462,7 @@ export async function listVideoModels(options: ListVideoModelsOptions = {}): Pro
       VIDEO_PROVIDERS.filter((p) => p !== "replicate" || options.replicateApiToken),
   );
   const fetchOptions: FetchOptions = options.fetch ? { fetch: options.fetch } : {};
+  const settle = settler(options);
   // The aggregators also fill the direct providers' settings.
   const needsAggregators =
     wanted.has("openrouter") || wanted.has("gateway") || wanted.has("xai") || wanted.has("google");

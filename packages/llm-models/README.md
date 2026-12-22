@@ -340,7 +340,8 @@ it costs:
 | `google` | The Gemini API's Veo models (`predictLongRunning`) | `--google-key` / `GEMINI_API_KEY` |
 | `replicate` | Its `text-to-video` collection, settings from each model's input schema | `--replicate-token` / `REPLICATE_API_TOKEN` |
 
-A source that fails is skipped (`--verbose` says why); the others still answer. Prices are
+A source that fails is named on stderr and skipped; the others still answer, and the command exits 1
+when none does (the same for `image` and `speech`). Prices are
 dollars per second, by resolution and sound when the service says; SKUs billed another way (tokens,
 megapixels) are left out, so a missing price means "ask the service", never "free". An aggregator's
 prices are never copied onto a direct provider. [llm-connect](https://github.com/maxgfr/llm-models/tree/main/packages/llm-connect)'s
@@ -424,6 +425,11 @@ DeepInfra, Groq, OpenRouter, Perplexity, Together AI and xAI (`OPENAI_COMPATIBLE
 | `--no-default-model` | Leave `defaultModel` out |
 | `--no-default-api` | Do not fill a missing `api` |
 | `-o, --out <file>` | Write the file, only when its content changes, instead of printing |
+| `--allow-shrink` | Let `--out` replace a catalog more than twice as large |
+
+An upstream outage never replaces a good file: without models.dev (nor its cached copy) the command exits 1,
+and `--out` keeps the current file, exit 1, when the new catalog would be empty or list less than half of its
+providers or models.
 
 The client side reads it with [`llm-models/catalog`](#slim-catalog-entry).
 

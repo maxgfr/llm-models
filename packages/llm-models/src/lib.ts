@@ -101,7 +101,7 @@ export {
 } from "./functions/index.js";
 export type { ProviderOptions } from "./functions/provider.js";
 export type { ListSpeechModelsOptions } from "./functions/speech.js";
-export type { ListVideoModelsOptions } from "./functions/video.js";
+export type { ListVideoModelsOptions, SourceOptions } from "./functions/video.js";
 export type { ImageModel, ImageOperation, ImagePrice, ImageProviderId } from "./image.js";
 export {
   filterImageModels,

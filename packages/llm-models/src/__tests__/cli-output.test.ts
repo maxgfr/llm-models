@@ -1,5 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,6 +16,7 @@ import { join } from "node:path";
 
 const ROOT = import.meta.dir.replace("/src/__tests__", "");
 let home = "";
+let outageHome = "";
 
 function openRouterModel(id: string, prompt: string, completion: string) {
   return {
@@ -85,6 +94,7 @@ const TOTAL = 27;
 
 beforeAll(() => {
   home = mkdtempSync(join(tmpdir(), "llm-models-cli-"));
+  outageHome = mkdtempSync(join(tmpdir(), "llm-models-outage-"));
   const cacheDir = join(home, ".cache", "llm-models");
   mkdirSync(cacheDir, { recursive: true });
   const write = (key: string, data: unknown) =>
@@ -108,6 +118,7 @@ beforeAll(() => {
 
 afterAll(() => {
   rmSync(home, { recursive: true, force: true });
+  rmSync(outageHome, { recursive: true, force: true });
 });
 
 async function run(...args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
@@ -118,12 +129,39 @@ async function runIn(
   homeDir: string,
   ...args: string[]
 ): Promise<{ stdout: string; stderr: string; code: number }> {
-  const proc = Bun.spawn(["bun", "run", "src/bin.ts", ...args], {
-    cwd: ROOT,
-    env: { ...process.env, HOME: homeDir, NO_COLOR: "1" },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  return finish(
+    Bun.spawn(["bun", "run", "src/bin.ts", ...args], {
+      cwd: ROOT,
+      env: { ...process.env, HOME: homeDir, NO_COLOR: "1" },
+      stdout: "pipe",
+      stderr: "pipe",
+    }),
+  );
+}
+
+/** A run without cache while every service is down, except the hosts `up` answers for. */
+async function runInOutage(up: Record<string, unknown>, ...args: string[]) {
+  return finish(
+    Bun.spawn(
+      ["bun", "--preload", "./src/__tests__/fixtures/outage-preload.js", "src/bin.ts", ...args],
+      {
+        cwd: ROOT,
+        env: {
+          ...process.env,
+          HOME: outageHome,
+          NO_COLOR: "1",
+          LLM_MODELS_UP: JSON.stringify(up),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    ),
+  );
+}
+
+async function finish(
+  proc: Bun.Subprocess<"ignore", "pipe", "pipe">,
+): Promise<{ stdout: string; stderr: string; code: number }> {
   const [stdout, stderr] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
@@ -383,5 +421,90 @@ describe("catalog", () => {
     const { stderr, code } = await run("catalog", "--npm", "callable", "--require", "openai,acme");
     expect(code).toBe(1);
     expect(stderr).toContain("missing required providers: acme");
+  });
+});
+
+describe("catalog --out safety", () => {
+  const target = () => join(outageHome, "models.json");
+  const openRouterOnly = { "openrouter.ai": openRouter };
+  const both = { ...openRouterOnly, "models.dev": modelsDev };
+  const args = () => ["--no-cache", "catalog", "--out", target()];
+
+  it("writes nothing when models.dev is down and not cached", async () => {
+    rmSync(target(), { force: true });
+    const { stderr, code } = await runInOutage(openRouterOnly, ...args());
+    expect(code).toBe(1);
+    expect(stderr).toContain("models.dev is unavailable");
+    expect(existsSync(target())).toBe(false);
+  });
+
+  it("prints no empty catalog on stdout either", async () => {
+    const { stdout, code } = await runInOutage(openRouterOnly, "--no-cache", "catalog");
+    expect(code).toBe(1);
+    expect(stdout).toBe("");
+  });
+
+  it("keeps the published catalog when models.dev is down", async () => {
+    writeFileSync(target(), '{"kept":{"id":"kept","models":{"a":{}}}}');
+    const { code } = await runInOutage(openRouterOnly, ...args());
+    expect(code).toBe(1);
+    expect(readFileSync(target(), "utf8")).toContain('"kept"');
+  });
+
+  it("refuses to write a catalog no provider matches", async () => {
+    rmSync(target(), { force: true });
+    const { stderr, code } = await runInOutage(both, ...args(), "--npm", "@ai-sdk/typo");
+    expect(code).toBe(1);
+    expect(stderr).toContain("No provider matches");
+    expect(existsSync(target())).toBe(false);
+  });
+
+  it("refuses to shrink a catalog by more than half, unless told to", async () => {
+    rmSync(target(), { force: true });
+    expect((await runInOutage(both, ...args())).code).toBe(0);
+    const full = readFileSync(target(), "utf8");
+    // Upstream answers 200 with most models gone
+    const shrunken = {
+      ...both,
+      "models.dev": {
+        openai: modelsDev.openai,
+        acme: { ...modelsDev.acme, models: { "model-01": acmeModels["model-01"] } },
+      },
+    };
+
+    const refused = await runInOutage(shrunken, ...args());
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("--allow-shrink");
+    expect(readFileSync(target(), "utf8")).toBe(full);
+
+    expect((await runInOutage(shrunken, ...args(), "--allow-shrink")).code).toBe(0);
+    expect(readFileSync(target(), "utf8").length).toBeLessThan(full.length);
+  });
+
+  it("replaces a file that holds no catalog", async () => {
+    writeFileSync(target(), "not json");
+    expect((await runInOutage(both, ...args())).code).toBe(0);
+  });
+});
+
+describe("media lists during an outage", () => {
+  for (const [command, up] of [
+    ["video", { "openrouter.ai": { data: [] } }],
+    ["image", {}],
+  ] as const) {
+    it(`${command} fails, naming the services, when none answers`, async () => {
+      const { stdout, stderr, code } = await runInOutage(up, "--no-cache", command, "--json");
+      expect(code).toBe(1);
+      expect(stdout).toBe("");
+      expect(stderr).toContain("fal.ai unavailable (fal.ai API error: 503 Down)");
+      expect(stderr).toContain("Nothing to list");
+    });
+  }
+
+  it("speech still lists what it knows, and says what is missing", async () => {
+    const { stdout, stderr, code } = await runInOutage({}, "--no-cache", "speech", "--json");
+    expect(code).toBe(0);
+    expect(JSON.parse(stdout).length).toBeGreaterThan(0);
+    expect(stderr).toContain("Warning: AI Gateway unavailable");
   });
 });

@@ -201,8 +201,13 @@ describe("listVideoModels", () => {
     fakeServices({
       "ai-gateway.vercel.sh": () => new Response("down", { status: 503, statusText: "Down" }),
     });
-    const models = await listVideoModels({ providers: ["openrouter", "gateway"] });
+    const failures: string[] = [];
+    const models = await listVideoModels({
+      providers: ["openrouter", "gateway"],
+      onSourceError: (source, error) => failures.push(`${source}: ${error.message}`),
+    });
     expect(models.length).toBe(openrouter.data.length);
+    expect(failures).toEqual(["AI Gateway: AI Gateway API error: 503 Down"]);
   });
 
   it("lists Google's Veo models and Replicate's collection with their keys, in headers", async () => {

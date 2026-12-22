@@ -20,7 +20,7 @@ import {
   type SpeechVoice,
 } from "../speech.js";
 import type { ModelsDevResponse } from "../types.js";
-import { inputProperties, isObject, type Json, settle } from "./video.js";
+import { inputProperties, isObject, type Json, type SourceOptions, settler } from "./video.js";
 
 const DAY = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10);
 /** Rounded so a per-character price read as a float comes back as written (0.00002 → 20). */
@@ -266,7 +266,7 @@ export function fromModelsDevSpeech(data: ModelsDevResponse): SpeechModel[] {
   return models;
 }
 
-export interface ListSpeechModelsOptions extends FetchOptions {
+export interface ListSpeechModelsOptions extends SourceOptions {
   /** The services to list (default: every one that needs no key, plus those given a key). */
   providers?: readonly SpeechProviderId[];
   /** An ElevenLabs key, to list its models and the voices the account can use. */
@@ -278,7 +278,7 @@ export interface ListSpeechModelsOptions extends FetchOptions {
  * AI Gateway's (with their per-character prices), fal.ai's catalog, OpenAI's
  * and Google's (models.dev, plus OpenAI's documented ones) with their makers'
  * voices, and ElevenLabs' models and voices when given a key. A source that
- * fails is skipped (with `--verbose`, logged): the others still answer.
+ * fails is skipped and given to `onSourceError`: the others still answer.
  */
 export async function listSpeechModels(
   options: ListSpeechModelsOptions = {},
@@ -288,6 +288,7 @@ export async function listSpeechModels(
     options.providers ?? SPEECH_PROVIDERS.filter((p) => p !== "elevenlabs" || key),
   );
   const fetchOptions: FetchOptions = options.fetch ? { fetch: options.fetch } : {};
+  const settle = settler(options);
   const needsVoices = Boolean(key) && (wanted.has("elevenlabs") || wanted.has("gateway"));
   const [gateway, fal, modelsDev, elevenModels, elevenVoices] = await Promise.all([
     wanted.has("gateway") ? settle("AI Gateway", () => fetchGatewaySpeechModels(fetchOptions)) : [],

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test";
+import { readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { setCacheEnabled } from "../cache";
@@ -169,5 +170,35 @@ describe("MCP server", () => {
     const providers = JSON.parse(text(result));
     expect(providers[0].model_count).toBe(2);
     expect(providers[0].models).toBeUndefined();
+  });
+
+  describe("when services are down", () => {
+    let saved: typeof fetch;
+    beforeAll(() => {
+      saved = globalThis.fetch;
+      globalThis.fetch = (async (input: string | URL) =>
+        String(input).startsWith("https://openrouter.ai/api/v1/images/models")
+          ? new Response(
+              readFileSync(new URL("./fixtures/image/openrouter-images.json", import.meta.url)),
+            )
+          : new Response("down", { status: 503, statusText: "Down" })) as typeof fetch;
+    });
+    afterAll(() => {
+      globalThis.fetch = saved;
+    });
+
+    it("answers an empty media list with an error naming them, never with []", async () => {
+      const result = await client.callTool({ name: "list_video_models", arguments: {} });
+      expect(result.isError).toBe(true);
+      expect(text(result)).toContain("fal.ai (fal.ai API error: 503 Down)");
+    });
+
+    it("says that a partial media list is incomplete", async () => {
+      const result = await client.callTool({ name: "list_image_models", arguments: {} });
+      expect(JSON.parse(text(result)).length).toBeGreaterThan(0);
+      const [, note] = result.content as { type: string; text: string }[];
+      expect(note.text).toContain("AI Gateway");
+      expect(note.text).toContain("incomplete");
+    });
   });
 });

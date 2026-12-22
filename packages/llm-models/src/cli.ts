@@ -11,7 +11,7 @@ import {
   setCacheEnabled,
   setCacheTtl,
 } from "./cache.js";
-import { CALLABLE_NPM } from "./catalog.js";
+import { CALLABLE_NPM, type SlimCatalog } from "./catalog.js";
 import { fetchModelsDevModels } from "./clients/models-dev.js";
 import { fetchOpenRouterModels } from "./clients/openrouter.js";
 import { bold, cyan, dim, green, red, yellow } from "./colors.js";
@@ -318,6 +318,37 @@ function modelRow(m: UnifiedModel): string[] {
     formatCost(m.cost?.output),
     formatCapabilities(m.capabilities),
   ];
+}
+
+/** Warns of each service a media list could not read, and fails when that leaves nothing to list. */
+function watchSources() {
+  const failed: string[] = [];
+  return {
+    onSourceError(source: string, error: Error): void {
+      failed.push(source);
+      console.error(`Warning: ${source} unavailable (${error.message}), the list is incomplete`);
+    },
+    requireSome(models: readonly unknown[]): void {
+      if (models.length === 0 && failed.length > 0) {
+        throw new Error(`Nothing to list: ${failed.join(", ")} unavailable`);
+      }
+    },
+  };
+}
+
+function catalogSize(catalog: SlimCatalog): { providers: number; models: number } {
+  const providers = Object.values(catalog);
+  const models = providers.reduce((n, p) => n + Object.keys(p.models).length, 0);
+  return { providers: providers.length, models };
+}
+
+/** The size of the catalog a file holds, or null when it holds something else. */
+function previousCatalogSize(text: string): { providers: number; models: number } | null {
+  try {
+    return catalogSize(JSON.parse(text) as SlimCatalog);
+  } catch {
+    return null;
+  }
 }
 
 /** The full CLI definition, unparsed: what runCommand runs and completions describe. */
@@ -1164,6 +1195,10 @@ export function createProgram(): Command {
       "-o, --out <file>",
       "Write to this file (only when the content changes) instead of stdout",
     )
+    .option(
+      "--allow-shrink",
+      "Let --out replace a catalog more than twice as large (refused otherwise)",
+    )
     .action(
       async (options: {
         npm?: string[];
@@ -1172,6 +1207,7 @@ export function createProgram(): Command {
         defaultModel: boolean;
         defaultApi: boolean;
         out?: string;
+        allowShrink?: boolean;
       }) => {
         const npm = options.npm?.flatMap((item) =>
           item === "callable" ? [...CALLABLE_NPM] : [item],
@@ -1200,13 +1236,25 @@ export function createProgram(): Command {
           if (!quiet) console.error(`Unchanged: ${options.out}`);
           return;
         }
+        const size = catalogSize(catalog);
+        if (size.providers === 0) {
+          throw new Error(`No provider matches these options: ${options.out} not written`);
+        }
+        const before = previous === null ? null : previousCatalogSize(previous);
+        if (
+          before &&
+          !options.allowShrink &&
+          (size.providers * 2 < before.providers || size.models * 2 < before.models)
+        ) {
+          throw new Error(
+            `The new catalog lists ${size.providers} providers and ${size.models} models, ${options.out} has ${before.providers} and ${before.models}: kept as is. Pass --allow-shrink if this is expected`,
+          );
+        }
         mkdirSync(dirname(options.out), { recursive: true });
         writeFileSync(options.out, json);
         if (!quiet) {
-          const providers = Object.values(catalog);
-          const models = providers.reduce((n, p) => n + Object.keys(p.models).length, 0);
           console.error(
-            `Wrote ${options.out}: ${providers.length} providers, ${models} models, ${(json.length / 1024).toFixed(0)} KiB`,
+            `Wrote ${options.out}: ${size.providers} providers, ${size.models} models, ${(json.length / 1024).toFixed(0)} KiB`,
           );
         }
       },
@@ -1361,11 +1409,14 @@ export function createProgram(): Command {
         },
       ) => {
         const fmt = resolveFormat(options);
+        const sources = watchSources();
         const all = await listVideoModels({
+          onSourceError: sources.onSourceError,
           ...(options.provider ? { providers: [options.provider] } : {}),
           googleApiKey: options.googleKey ?? process.env.GEMINI_API_KEY,
           replicateApiToken: options.replicateToken ?? process.env.REPLICATE_API_TOKEN,
         });
+        sources.requireSome(all);
         const models = filterVideoModels(all, {
           provider: options.provider,
           query,
@@ -1405,10 +1456,13 @@ export function createProgram(): Command {
         },
       ) => {
         const fmt = resolveFormat(options);
+        const sources = watchSources();
         const all = await listImageModels({
+          onSourceError: sources.onSourceError,
           ...(options.provider ? { providers: [options.provider] } : {}),
           replicateApiToken: options.replicateToken ?? process.env.REPLICATE_API_TOKEN,
         });
+        sources.requireSome(all);
         const models = filterImageModels(all, {
           provider: options.provider,
           query,
@@ -1446,10 +1500,13 @@ export function createProgram(): Command {
         },
       ) => {
         const fmt = resolveFormat(options);
+        const sources = watchSources();
         const all = await listSpeechModels({
+          onSourceError: sources.onSourceError,
           ...(options.provider ? { providers: [options.provider] } : {}),
           elevenLabsApiKey: options.elevenlabsKey ?? process.env.ELEVENLABS_API_KEY,
         });
+        sources.requireSome(all);
         const models = filterSpeechModels(all, { provider: options.provider, query });
         if (fmt === "table") console.log(dim(`${models.length} speech models\n`));
         outputFormatted(fmt, SPEECH_MODEL_HEADERS, models.map(speechModelRow), models);

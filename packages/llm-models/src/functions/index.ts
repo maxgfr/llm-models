@@ -41,7 +41,7 @@ export {
   listSpeechModels,
 } from "./speech.js";
 export { getStats } from "./stats.js";
-export type { ListVideoModelsOptions } from "./video.js";
+export type { ListVideoModelsOptions, SourceOptions } from "./video.js";
 export {
   describeFalVideoModel,
   describeOpenApiVideoInput,
