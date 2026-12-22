@@ -6,7 +6,7 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "bun run --filter \"./packages/*\" build",
+    "build": "bun run build:all",
     "build:all": "bun run --filter \"./packages/*\" build:all",
     "test": "bun run --filter \"./packages/*\" test",
     "lint": "bun run --filter \"./packages/*\" lint",

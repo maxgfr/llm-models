@@ -29,7 +29,7 @@ stays at the repository root (`uses: maxgfr/llm-models@v1`).
 ## Commands
 From the root (each delegates to every package with `bun run --filter "./packages/*"`):
 - `bun install` - install dependencies
-- `bun run build:all` - build every package + type declarations
+- `bun run build` (or `build:all`) - build every package + type declarations, in dependency order
 - `bun run test` - run tests (includes live API schema validation); `bun test` alone skips per-package setup
 - `bun run lint` / `bun run lint:fix` - Biome (one `biome.json` at the root)
 - `bun run typecheck` - `tsc --noEmit` per package (CI runs it after `build:all`; `tsconfig` excludes tests)
@@ -94,14 +94,16 @@ From `packages/llm-models`:
     from @mlc-ai/web-llm's npm tarball (`prebuiltAppConfig`) and each model's HF tensor-cache.json;
     never edit by hand, never import @mlc-ai/web-llm at runtime
   - `functions/browser.ts` - probeBrowserSupport (CORS preflight + GET fallback), DEFAULT_BASE_URLS, BROWSER_REQUIRED_HEADERS
-  - `functions/video.ts` - listVideoModels: each source into `VideoModel`, direct providers filled from
+  - `functions/video.ts` - `settler` (a failing source gives an empty list and calls `onSourceError`; the image and
+    speech lists share it); listVideoModels: each source into `VideoModel`, direct providers filled from
     their OpenRouter/Gateway twin (never their prices); describeOpenApiVideoInput for fal/Replicate schemas
   - `functions/image.ts` - listImageModels: the same pattern for image models (enrichImageModel,
     describeOpenApiImageInput, describeFalImageModel; Gateway per-image prices by size/quality)
   - `functions/speech.ts` - listSpeechModels: Gateway per-character prices, fal, models.dev TTS models
     plus OpenAI's documented ones (cited), ElevenLabs; describeOpenApiSpeechInput, describeFalSpeechModel
   - `functions/cost.ts` - estimateCost, cheapestModels
-  - `functions/catalog.ts` - slimCatalog/buildSlimCatalog: the catalog `llm-models catalog` writes for web apps
+  - `functions/catalog.ts` - slimCatalog/buildSlimCatalog: the catalog `llm-models catalog` writes for web apps;
+    throws when models.dev is unavailable, and the CLI refuses to replace a file with a much smaller catalog (`--allow-shrink`)
   - `functions/stats.ts` - getStats (aggregate market statistics)
   - `functions/recommend.ts` - recommendModels, listUseCases (use-case presets)
   - `functions/diff.ts` - diffModels (compare current vs its own snapshot.json, then save it)
