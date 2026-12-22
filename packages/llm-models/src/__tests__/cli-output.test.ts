@@ -508,3 +508,52 @@ describe("media lists during an outage", () => {
     expect(stderr).toContain("Warning: AI Gateway unavailable");
   });
 });
+
+describe("incomplete evidence", () => {
+  const provider = (cost?: Record<string, unknown>) => ({
+    "models.dev": {
+      acme: {
+        id: "acme",
+        name: "Acme",
+        doc: "https://acme.example",
+        env: [],
+        npm: "@ai-sdk/openai-compatible",
+        models: {
+          m: {
+            id: "m",
+            name: "M",
+            attachment: false,
+            reasoning: false,
+            tool_call: true,
+            open_weights: false,
+            release_date: "2026-01-01",
+            last_updated: "2026-01-01",
+            modalities: { input: ["text"], output: ["text"] },
+            limit: { context: 1_000_000, output: 8000 },
+            ...(cost ? { cost } : {}),
+          },
+        },
+      },
+    },
+  });
+
+  it("diff exits 1 with a source down, printing no JSON", async () => {
+    const up = provider({ input: 1, output: 2 });
+    const { stdout, stderr, code } = await runInOutage(up, "--no-cache", "diff", "--json");
+    expect([stdout, code]).toEqual(["", 1]);
+    expect(stderr).toContain("Cannot compare: OpenRouter unavailable");
+  });
+
+  it("cost exits 1 for a model without a price, and info shows the long-context one", async () => {
+    const args = ["cost", "acme/m", "-i", "300K", "-o", "1K", "--json"];
+    const unknown = await runInOutage(provider(), "--no-cache", ...args);
+    expect([unknown.stdout, unknown.code]).toEqual(["", 1]);
+    expect(unknown.stderr).toContain("No token price published for acme/m");
+
+    const up = provider({ input: 1, output: 2, context_over_200k: { input: 2, output: 4 } });
+    const known = await runInOutage(up, "--no-cache", ...args);
+    expect(JSON.parse(known.stdout)[0]).toMatchObject({ total_cost_usd: 0.604, status: null });
+    const info = await runInOutage(up, "--no-cache", "info", "acme/m");
+    expect(info.stdout).toContain("Above 200K:");
+  });
+});

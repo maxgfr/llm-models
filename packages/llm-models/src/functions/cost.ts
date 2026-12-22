@@ -27,6 +27,30 @@ export function projectCost(
   };
 }
 
+/**
+ * The prices a request of this size pays: the last tier it exceeds, else the
+ * base prices. A tier applies to the whole request, not to the excess only.
+ * Undefined when no price is published, which is not the same as free.
+ */
+function pricesFor(
+  model: UnifiedModel,
+  inputTokens: number,
+): { input: number; output: number } | undefined {
+  // OpenRouter's free routes; its other models at 0 bill something else (per request, per image)
+  const route = model.openrouter_id ?? model.id;
+  if (!model.cost)
+    return route.endsWith(":free") || route === "openrouter/free"
+      ? { input: 0, output: 0 }
+      : undefined;
+  const tiers = (model.cost.tiers ?? []).filter((t) => inputTokens > t.above_input_tokens);
+  return tiers.at(-1) ?? model.cost;
+}
+
+/**
+ * The cost of one request on each model, at the long-context price when the
+ * input exceeds a published threshold. Rejects when a model publishes no token
+ * price: an unknown cost must not read as $0.
+ */
 export async function estimateCost(options: {
   modelIds: string[];
   inputTokens: number;
@@ -34,11 +58,15 @@ export async function estimateCost(options: {
 }): Promise<CostEstimate[]> {
   const allModels = await fetchUnifiedModels();
 
-  return options.modelIds.map((id) => {
-    const model = findModel(allModels, id);
+  const models = options.modelIds.map((id) => findModel(allModels, id));
+  const unpriced = models.filter((m) => !pricesFor(m, options.inputTokens)).map((m) => m.id);
+  if (unpriced.length > 0)
+    throw new Error(`No token price published for ${unpriced.join(", ")}: the cost is unknown`);
 
-    const inputCost = model.cost ? (options.inputTokens / 1_000_000) * model.cost.input : 0;
-    const outputCost = model.cost ? (options.outputTokens / 1_000_000) * model.cost.output : 0;
+  return models.map((model) => {
+    const prices = pricesFor(model, options.inputTokens) as { input: number; output: number };
+    const inputCost = (options.inputTokens / 1_000_000) * prices.input;
+    const outputCost = (options.outputTokens / 1_000_000) * prices.output;
 
     return {
       model: model.id,
@@ -47,6 +75,7 @@ export async function estimateCost(options: {
       input_cost_usd: inputCost,
       output_cost_usd: outputCost,
       total_cost_usd: inputCost + outputCost,
+      status: model.status ?? null,
     };
   });
 }

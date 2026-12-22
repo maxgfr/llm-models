@@ -1,5 +1,15 @@
 import { z } from "zod";
 
+/** Prices of a request whose input exceeds a size; they replace the base prices for the whole request. */
+export const CostTierSchema = z.object({
+  /** The tier applies to requests of strictly more input tokens than this. */
+  above_input_tokens: z.number(),
+  input: z.number(),
+  output: z.number(),
+  cache_read: z.number().optional(),
+  cache_write: z.number().optional(),
+});
+
 export const NormalizedCostSchema = z.object({
   input: z.number(),
   output: z.number(),
@@ -8,6 +18,8 @@ export const NormalizedCostSchema = z.object({
   reasoning: z.number().optional(),
   input_audio: z.number().optional(),
   output_audio: z.number().optional(),
+  /** Long-context prices, smallest threshold first. Absent when the price does not depend on the size. */
+  tiers: z.array(CostTierSchema).optional(),
 });
 
 export const CapabilitiesSchema = z.object({
@@ -161,6 +173,8 @@ export const CostEstimateSchema = z.object({
   input_cost_usd: z.number(),
   output_cost_usd: z.number(),
   total_cost_usd: z.number(),
+  /** The model's published status ("deprecated", "beta"…), or null when none is published. */
+  status: z.string().nullable(),
 });
 
 export const ModelComparisonDimensionSchema = z.object({

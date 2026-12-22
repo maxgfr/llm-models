@@ -215,6 +215,11 @@ Costs from $0.01 up show cents; smaller amounts keep two significant digits (`$0
 a genuinely free request reads `$0.00`. `--daily` implies a monthly figure (×30) and `--monthly` a
 daily one (÷30); given both, each is used as stated. JSON and table output always agree.
 
+Many providers charge more once the prompt is long. When the input exceeds a published threshold, the
+whole request is priced at that tier (`cost.tiers` on each model, shown by `info`). A model that
+publishes no token price is an error (exit 1), not `$0.00`. The JSON output also gives each model's
+published `status`, or null.
+
 #### Cheapest models
 
 Find the cheapest models matching your criteria:
@@ -293,7 +298,9 @@ llm-models diff   # later: changes since the run above
 
 Shows: new models added, models removed, price changes, status changes. `diff` keeps its own
 snapshot (`snapshot.json` in the cache directory), so other commands refreshing the API cache never
-reset the baseline. With `--no-cache` it compares but does not save a new snapshot.
+reset the baseline. With `--no-cache` it compares but does not save a new snapshot. When OpenRouter or
+models.dev is unavailable and not cached, `diff` fails (exit 1) and keeps the previous snapshot: half a
+list would show the other half as removed.
 
 #### Provider info
 
@@ -1002,6 +1009,11 @@ Use llm-models in CI/CD to check model costs and status:
     max-budget: "10"
     fail-on-deprecated: "true"
 ```
+
+`args` is split on spaces and passed as text: quote a value that holds spaces (`-s "claude opus"`), and
+nothing in it is expanded or run by a shell (`$VAR` stays `$VAR`; use `${{ env.VAR }}`). The checks fail
+when they cannot be made: `max-budget` needs the `cost` command, and `fail-on-deprecated` needs models
+with their status, from both sources (`stats` has none).
 
 ## Data Sources
 

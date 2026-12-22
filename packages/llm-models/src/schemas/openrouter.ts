@@ -8,6 +8,18 @@ export const OpenRouterArchitectureSchema = z.object({
   instruct_type: z.string().nullable().optional(),
 });
 
+/** Prices under a condition: a prompt size, or a time window (which llm-models does not read). */
+export const OpenRouterPricingOverrideSchema = z.object({
+  min_prompt_tokens: z.number().nullable().optional(),
+  utc_start: z.number().nullable().optional(),
+  utc_end: z.number().nullable().optional(),
+  utc_days: z.array(z.string()).nullable().optional(),
+  prompt: z.string().nullable().optional(),
+  completion: z.string().nullable().optional(),
+  input_cache_read: z.string().nullable().optional(),
+  input_cache_write: z.string().nullable().optional(),
+});
+
 export const OpenRouterPricingSchema = z.object({
   prompt: z.string(),
   completion: z.string(),
@@ -17,6 +29,7 @@ export const OpenRouterPricingSchema = z.object({
   internal_reasoning: z.string().nullable().optional(),
   image: z.string().nullable().optional(),
   audio: z.string().nullable().optional(),
+  overrides: z.array(OpenRouterPricingOverrideSchema).nullable().optional(),
 });
 
 export const OpenRouterTopProviderSchema = z.object({

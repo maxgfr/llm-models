@@ -2,7 +2,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock 
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getCacheDir, removeCache, setCacheDir, setCacheEnabled, writeCache } from "../cache";
+import {
+  getCacheDir,
+  removeCache,
+  setCacheDir,
+  setCacheEnabled,
+  setCacheTtl,
+  writeCache,
+} from "../cache";
 import { diffModels } from "../functions/diff";
 import { fetchUnifiedModels } from "../functions/normalize";
 
@@ -154,5 +161,50 @@ describe("diffModels", () => {
       setCacheEnabled(true);
     }
     expect(existsSync(join(dir, "snapshot.json"))).toBe(false);
+  });
+
+  it("keeps the baseline when a source is down, instead of recording a partial list", async () => {
+    mockFetch();
+    const first = await diffModels();
+    const working = globalThis.fetch;
+    for (const [host, name] of [
+      ["models.dev", "models.dev"],
+      ["openrouter.ai", "OpenRouter"],
+    ]) {
+      // No fallback either: the cache was cleared of the API responses
+      removeCache("openrouter");
+      removeCache("models-dev");
+      globalThis.fetch = mock((url: string) =>
+        url.includes(host)
+          ? Promise.resolve(new Response("down", { status: 503 }))
+          : (working as (url: string) => Promise<Response>)(url),
+      ) as unknown as typeof fetch;
+      await expect(diffModels()).rejects.toThrow(`${name} unavailable`);
+    }
+
+    mockFetch();
+    const next = await diffModels();
+    expect(next.timestamp_previous).toBe(first.timestamp_current);
+    expect(next.added).toEqual([]);
+    expect(next.removed).toEqual([]);
+  });
+
+  it("still compares when a source is down but cached", async () => {
+    mockFetch();
+    await diffModels();
+    setCacheTtl(-1);
+    globalThis.fetch = mock((url: string) =>
+      Promise.resolve(
+        url.includes("openrouter")
+          ? new Response(JSON.stringify(mockOpenRouterResponse))
+          : new Response("down", { status: 503 }),
+      ),
+    ) as unknown as typeof fetch;
+    try {
+      const diff = await diffModels();
+      expect([diff.added, diff.removed]).toEqual([[], []]);
+    } finally {
+      setCacheTtl(3_600_000);
+    }
   });
 });

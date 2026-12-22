@@ -9,6 +9,15 @@ export const ModelsDevCostOverContextSchema = z
   })
   .optional();
 
+/** Prices from a context size upward; `context_over_200k` is the older, less exact form of the same data. */
+export const ModelsDevCostTierSchema = z.object({
+  input: z.number(),
+  output: z.number(),
+  cache_read: z.number().optional(),
+  cache_write: z.number().optional(),
+  tier: z.object({ type: z.string(), size: z.number() }),
+});
+
 export const ModelsDevCostSchema = z
   .object({
     input: z.number(),
@@ -19,6 +28,7 @@ export const ModelsDevCostSchema = z
     input_audio: z.number().optional(),
     output_audio: z.number().optional(),
     context_over_200k: ModelsDevCostOverContextSchema,
+    tiers: z.array(ModelsDevCostTierSchema).optional(),
   })
   .optional();
 

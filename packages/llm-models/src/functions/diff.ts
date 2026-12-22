@@ -1,6 +1,6 @@
 import { readSnapshot, removeCache, writeCache } from "../cache-core.js";
 import type { UnifiedModel } from "../types.js";
-import { fetchUnifiedModels } from "./normalize.js";
+import { fetchUnifiedData } from "./normalize.js";
 
 /** diff's own baseline, written only by diffModels. */
 const SNAPSHOT_KEY = "snapshot";
@@ -34,9 +34,16 @@ export interface ModelDiff {
  * Changes since the previous diffModels() call. Each call compares against the
  * snapshot the previous call saved, then saves the current list in its place,
  * so other commands refreshing the API cache never reset the baseline.
+ *
+ * Rejects, leaving the snapshot as it is, when one source gave nothing (live or
+ * cached): its models would read as removed, then as new once it is back.
  */
 export async function diffModels(): Promise<ModelDiff> {
-  const current = await fetchUnifiedModels();
+  const { models: current, missing } = await fetchUnifiedData();
+  if (missing.length > 0)
+    throw new Error(
+      `Cannot compare: ${missing.join(" and ")} unavailable. The previous snapshot is unchanged; try again later`,
+    );
   const now = Date.now();
 
   const saved = readBaseline(SNAPSHOT_KEY);

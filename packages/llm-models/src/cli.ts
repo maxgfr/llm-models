@@ -924,6 +924,10 @@ export function createProgram(): Command {
           console.log(`  Audio input:    ${formatCost(model.cost.input_audio)}`);
         if (model.cost.output_audio != null)
           console.log(`  Audio output:   ${formatCost(model.cost.output_audio)}`);
+        for (const tier of model.cost.tiers ?? [])
+          console.log(
+            `  Above ${`${formatContext(tier.above_input_tokens)}:`.padEnd(9)} ${formatCost(tier.input)} input, ${formatCost(tier.output)} output`,
+          );
       } else {
         console.log("  No pricing data");
       }

@@ -6,6 +6,7 @@ import { fetchOpenRouterModels } from "../clients/openrouter.js";
 import type {
   ModelsDevModel,
   ModelsDevResponse,
+  NormalizedCost,
   OpenRouterModel,
   OpenRouterResponse,
   UnifiedModel,
@@ -22,6 +23,54 @@ function cleanPrice<T extends number | undefined>(price: T): T {
 
 export function openRouterPriceToPerMillion(perToken: string): number {
   return cleanPrice(Number.parseFloat(perToken) * 1_000_000);
+}
+
+type CostTier = NonNullable<NormalizedCost["tiers"]>[number];
+
+/** Tiers by ascending threshold, or undefined when there is none, so that no empty field is published. */
+function sortTiers(tiers: CostTier[]): CostTier[] | undefined {
+  return tiers.length > 0
+    ? tiers.sort((a, b) => a.above_input_tokens - b.above_input_tokens)
+    : undefined;
+}
+
+/** OpenRouter's prices for long prompts. A price an override omits is the base one. */
+function openRouterTiers(pricing: OpenRouterModel["pricing"]): CostTier[] | undefined {
+  const tiers: CostTier[] = [];
+  for (const override of pricing.overrides ?? []) {
+    const size = override.min_prompt_tokens;
+    // Prices that depend on the time of day are not a property of the request
+    const timed = [override.utc_start, override.utc_end, override.utc_days].some((v) => v != null);
+    if (size == null || timed) continue;
+    const cacheRead = override.input_cache_read ?? pricing.input_cache_read;
+    const cacheWrite = override.input_cache_write ?? pricing.input_cache_write;
+    tiers.push({
+      above_input_tokens: size,
+      input: openRouterPriceToPerMillion(override.prompt ?? pricing.prompt),
+      output: openRouterPriceToPerMillion(override.completion ?? pricing.completion),
+      cache_read: cacheRead ? openRouterPriceToPerMillion(cacheRead) : undefined,
+      cache_write: cacheWrite ? openRouterPriceToPerMillion(cacheWrite) : undefined,
+    });
+  }
+  return sortTiers(tiers);
+}
+
+/** models.dev's prices for large contexts: `tiers` with their exact size, else the older 200k field. */
+function modelsDevTiers(cost: NonNullable<ModelsDevModel["cost"]>): CostTier[] | undefined {
+  const published = cost.tiers
+    ? cost.tiers.filter((t) => t.tier.type === "context").map((t) => ({ ...t, size: t.tier.size }))
+    : cost.context_over_200k
+      ? [{ ...cost.context_over_200k, size: 200_000 }]
+      : [];
+  return sortTiers(
+    published.map((t) => ({
+      above_input_tokens: t.size,
+      input: cleanPrice(t.input),
+      output: cleanPrice(t.output),
+      cache_read: cleanPrice(t.cache_read),
+      cache_write: cleanPrice(t.cache_write),
+    })),
+  );
 }
 
 /** OpenRouter's `created` (unix seconds) as a YYYY-MM-DD date in UTC. */
@@ -61,6 +110,7 @@ export function normalizeOpenRouterModel(model: OpenRouterModel): UnifiedModel {
           reasoning: model.pricing.internal_reasoning
             ? openRouterPriceToPerMillion(model.pricing.internal_reasoning)
             : undefined,
+          tiers: openRouterTiers(model.pricing),
         }
       : undefined,
     modalities: {
@@ -112,6 +162,7 @@ export function normalizeModelsDevModel(model: ModelsDevModel, providerId: strin
           reasoning: cleanPrice(model.cost.reasoning),
           input_audio: cleanPrice(model.cost.input_audio),
           output_audio: cleanPrice(model.cost.output_audio),
+          tiers: modelsDevTiers(model.cost),
         }
       : undefined,
     modalities: {
@@ -142,6 +193,13 @@ export function mergeModels(openrouter: UnifiedModel, modelsDev: UnifiedModel): 
       reasoning: modelsDev.cost.reasoning ?? openrouter.cost.reasoning,
       cache_read: modelsDev.cost.cache_read ?? openrouter.cost.cache_read,
       cache_write: modelsDev.cost.cache_write ?? openrouter.cost.cache_write,
+      // Long-context prices extend the base prices: taken from OpenRouter only when those are the same
+      tiers:
+        modelsDev.cost.tiers ??
+        (modelsDev.cost.input === openrouter.cost.input &&
+        modelsDev.cost.output === openrouter.cost.output
+          ? openrouter.cost.tiers
+          : undefined),
     };
   }
 
@@ -227,6 +285,8 @@ function pairLooseIds(
 export async function fetchUnifiedData(options: FetchOptions = {}): Promise<{
   models: UnifiedModel[];
   modelsDevData: ModelsDevResponse;
+  /** Sources that gave nothing, live or cached: `models` is then only part of the list. */
+  missing: ("OpenRouter" | "models.dev")[];
 }> {
   const results = await Promise.allSettled([
     fetchOpenRouterModels(options),
@@ -330,7 +390,14 @@ export async function fetchUnifiedData(options: FetchOptions = {}): Promise<{
   }
 
   const unified = Array.from(result.values());
-  return { models: unified, modelsDevData: modelsDevData ?? ({} as ModelsDevResponse) };
+  return {
+    models: unified,
+    modelsDevData: modelsDevData ?? ({} as ModelsDevResponse),
+    missing: [
+      ...(openRouterData ? [] : ["OpenRouter" as const]),
+      ...(modelsDevData ? [] : ["models.dev" as const]),
+    ],
+  };
 }
 
 export async function fetchUnifiedModels(): Promise<UnifiedModel[]> {

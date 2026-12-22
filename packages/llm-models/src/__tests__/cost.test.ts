@@ -100,6 +100,118 @@ describe("estimateCost", () => {
   });
 });
 
+/** Serve one OpenRouter and one models.dev model with these prices. */
+function mockPrices(options: {
+  openrouter?: Record<string, unknown> | null;
+  modelsDev?: Record<string, unknown> | null;
+  id?: string;
+  status?: string;
+}) {
+  const id = options.id ?? "acme/m";
+  const openrouter = structuredClone(mockOpenRouterResponse) as { data: Record<string, unknown>[] };
+  openrouter.data[0].id = id;
+  openrouter.data[0].pricing = options.openrouter ?? { prompt: "-1", completion: "-1" };
+  if (options.openrouter === undefined) openrouter.data = [];
+  const { "gpt-4o": base } = mockModelsDevResponse.openai.models;
+  const { cost: _cost, ...unpriced } = base;
+  const modelsDev = {
+    acme: {
+      ...mockModelsDevResponse.openai,
+      id: "acme",
+      models:
+        options.modelsDev === undefined
+          ? {}
+          : {
+              m: {
+                ...unpriced,
+                id: "m",
+                ...(options.modelsDev ? { cost: options.modelsDev } : {}),
+                ...(options.status ? { status: options.status } : {}),
+              },
+            },
+    },
+  };
+  globalThis.fetch = mock((url: string) =>
+    Promise.resolve(
+      new Response(JSON.stringify(url.includes("openrouter") ? openrouter : modelsDev)),
+    ),
+  ) as unknown as typeof fetch;
+}
+
+describe("estimateCost: long context, unknown prices and status", () => {
+  const total = async (inputTokens: number, outputTokens = 1000, id = "acme/m") => {
+    const { estimateCost } = await import("../functions/cost");
+    return (await estimateCost({ modelIds: [id], inputTokens, outputTokens }))[0].total_cost_usd;
+  };
+
+  it("bills the whole request at the over-200k price", async () => {
+    mockPrices({ modelsDev: { input: 1, output: 2, context_over_200k: { input: 2, output: 4 } } });
+    expect(await total(300_000)).toBeCloseTo(0.604, 10);
+    // The threshold itself is still at the base price
+    expect(await total(200_000)).toBeCloseTo(0.202, 10);
+  });
+
+  it("uses the exact thresholds of models.dev's tiers, in any order", async () => {
+    mockPrices({
+      modelsDev: {
+        input: 1,
+        output: 2,
+        context_over_200k: { input: 9, output: 9 },
+        tiers: [
+          { input: 4, output: 8, tier: { type: "context", size: 500_000 } },
+          { input: 2, output: 4, tier: { type: "context", size: 272_000 } },
+        ],
+      },
+    });
+    expect(await total(250_000, 0)).toBeCloseTo(0.25, 10);
+    expect(await total(300_000, 0)).toBeCloseTo(0.6, 10);
+    expect(await total(600_000, 0)).toBeCloseTo(2.4, 10);
+  });
+
+  it("reads OpenRouter's prompt-size overrides and leaves the time-of-day ones", async () => {
+    mockPrices({
+      openrouter: {
+        prompt: "0.000001",
+        completion: "0.000002",
+        overrides: [
+          { utc_start: 0, utc_end: 1200, prompt: "0.000009" },
+          { min_prompt_tokens: 200_000, prompt: "0.000002" },
+        ],
+      },
+    });
+    expect(await total(100_000)).toBeCloseTo(0.102, 10);
+    // An override without a completion price keeps the base one
+    expect(await total(300_000)).toBeCloseTo(0.602, 10);
+  });
+
+  it("rejects a model without a published price instead of returning $0", async () => {
+    mockPrices({ modelsDev: null });
+    await expect(total(1000)).rejects.toThrow("No token price published for acme/m");
+    // Billed per request, or priced by the route it picks: 0 and -1 are not "free"
+    mockPrices({ openrouter: { prompt: "0", completion: "0", request: "0.1" } });
+    await expect(total(1000)).rejects.toThrow("No token price");
+    mockPrices({ openrouter: { prompt: "-1", completion: "-1" } });
+    await expect(total(1000)).rejects.toThrow("No token price");
+  });
+
+  it("still returns $0 for a free model", async () => {
+    mockPrices({ openrouter: { prompt: "0", completion: "0" }, id: "acme/m:free" });
+    expect(await total(1000, 1000, "acme/m:free")).toBe(0);
+    mockPrices({ modelsDev: { input: 0, output: 0 } });
+    expect(await total(1000)).toBe(0);
+  });
+
+  it("carries the status of each model", async () => {
+    const { estimateCost } = await import("../functions/cost");
+    const status = async () =>
+      (await estimateCost({ modelIds: ["acme/m"], inputTokens: 1, outputTokens: 1 }))[0].status;
+    mockPrices({ modelsDev: { input: 1, output: 2 }, status: "deprecated" });
+    expect(await status()).toBe("deprecated");
+    mockPrices({ modelsDev: { input: 1, output: 2 } });
+    expect(await status()).toBeNull();
+  });
+});
+
 describe("projectCost", () => {
   it("returns null without a volume", async () => {
     const { projectCost } = await import("../functions/cost");
