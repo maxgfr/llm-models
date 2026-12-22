@@ -10,12 +10,7 @@ import { isWebslm } from "./webslm.js";
  * Another name is a provider the app registered itself, about which nothing is assumed.
  */
 export type ProviderKind =
-  | "anthropic"
-  | "openai"
-  | "google"
-  | "mistral"
-  | "openai-compatible"
-  | "webslm";
+  "anthropic" | "openai" | "google" | "mistral" | "openai-compatible" | "webslm";
 
 /** Base URLs of the providers that have one; `openai-compatible` always names its own. */
 export const DEFAULT_BASE_URLS: Readonly<Partial<Record<ProviderKind, string>>> = {

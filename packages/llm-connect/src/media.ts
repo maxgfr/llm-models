@@ -9,14 +9,7 @@ export type { FetchLike } from "./fetch.js";
 
 /** Every provider a media module reaches. */
 export type MediaProviderId =
-  | "openrouter"
-  | "gateway"
-  | "fal"
-  | "openai"
-  | "google"
-  | "xai"
-  | "replicate"
-  | "elevenlabs";
+  "openrouter" | "gateway" | "fal" | "openai" | "google" | "xai" | "replicate" | "elevenlabs";
 
 /** Where a provider's key comes from, and what calls it. */
 export interface MediaProviderInfo {

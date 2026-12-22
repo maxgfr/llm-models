@@ -9,12 +9,7 @@ import { type Effort, effortLevels, modelKey } from "./effort.js";
 
 /** Sampling parameters a call may set. */
 export type SamplingParam =
-  | "temperature"
-  | "topP"
-  | "topK"
-  | "presencePenalty"
-  | "frequencyPenalty"
-  | "seed";
+  "temperature" | "topP" | "topK" | "presencePenalty" | "frequencyPenalty" | "seed";
 
 /** Every sampling parameter, in the AI SDK's names. */
 export const SAMPLING_PARAMS: readonly SamplingParam[] = [

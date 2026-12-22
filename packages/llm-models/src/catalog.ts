@@ -19,9 +19,7 @@ export type InputModality = (typeof INPUT_MODALITIES)[number];
 
 /** A model as a slim (`input`) or full (`modalities.input`) entry lists its inputs. */
 export type WithInputs =
-  | { input?: readonly string[]; modalities?: { input?: readonly string[] } }
-  | null
-  | undefined;
+  { input?: readonly string[]; modalities?: { input?: readonly string[] } } | null | undefined;
 
 /** A source's name for an input, in llm-models' words: OpenRouter's `file` is a `pdf`. */
 export function normalizeModality(modality: string): string {
