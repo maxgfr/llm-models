@@ -341,8 +341,13 @@ describe("createLlmSettingsStore", () => {
       providerNpm: "@ai-sdk/anthropic",
       providerApi: "https://api.anthropic.com/v1",
     });
+    // Another provider is called at its own address: OpenAI's would send it that provider's key
     store.selectProvider("mistral");
-    expect(store.settings().providerNpm).toBe("@ai-sdk/openai");
+    expect(store.settings()).toMatchObject({
+      providerId: "mistral",
+      providerNpm: "@ai-sdk/mistral",
+      providerApi: "https://api.mistral.ai/v1",
+    });
   });
 
   it("tests the draft and records the result", async () => {
@@ -572,5 +577,103 @@ describe("createLlmSettingsStore", () => {
     kept.store.selectModel("gpt-5");
     kept.store.setApiKey("sk-1");
     expect(await kept.store.save()).toMatchObject({ ok: true, persisted: true });
+  });
+});
+
+describe("a key stays with the provider or endpoint it was given for", () => {
+  /** A store whose connection tests record where each key went. */
+  async function recording(saved: StoredSettings | null = null, listed = true) {
+    const sent: [host: string, key: string | null][] = [];
+    const store = createLlmSettingsStore({
+      catalog: async () => {
+        if (!listed) throw new Error("offline");
+        return catalog;
+      },
+      storage: memoryStorage(saved).storage,
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        sent.push([
+          new URL(String(input)).host,
+          headers.get("x-api-key") ?? headers.get("authorization"),
+        ]);
+        return new Response(JSON.stringify({ data: [] }));
+      }) as typeof fetch,
+    });
+    await store.load();
+    store.open();
+    await settled(store);
+    return { store, sent };
+  }
+  const openai: StoredSettings = { apiKey: "key-openai", model: "gpt-5", providerId: "openai" };
+
+  it("empties the key on another provider and restores it on the way back", async () => {
+    const { store, sent } = await recording(openai);
+    store.selectProvider("anthropic");
+    expect(store.getState()).toMatchObject({ apiKey: "", canTest: false, canSave: false });
+    await store.test();
+    expect(sent).toEqual([["api.anthropic.com", null]]);
+
+    store.setApiKey("key-anthropic");
+    store.selectProvider("openai");
+    expect(store.getState().apiKey).toBe("key-openai");
+    store.selectProvider("anthropic");
+    expect(store.getState().apiKey).toBe("key-anthropic");
+    // Choosing the same provider again changes nothing
+    store.selectProvider("anthropic");
+    expect(store.getState().apiKey).toBe("key-anthropic");
+
+    // Unsaved keys go with the other unsaved edits
+    store.open();
+    store.selectProvider("anthropic");
+    expect(store.getState().apiKey).toBe("");
+  });
+
+  it("does not send a key to OpenAI while the catalog is unavailable", async () => {
+    const { store, sent } = await recording(null, false);
+    store.selectProvider("zai");
+    store.setApiKey("key-zai");
+    expect(await store.test()).toMatchObject({ ok: false, reason: "config" });
+    expect(sent).toEqual([]);
+    store.selectProvider("anthropic");
+    store.setApiKey("key-anthropic");
+    await store.test();
+    expect(sent).toEqual([["api.anthropic.com", "key-anthropic"]]);
+  });
+
+  it("keeps an endpoint's key to its origin", async () => {
+    const { store, sent } = await recording({
+      apiKey: "key-a",
+      model: "",
+      customEndpoint: "https://a.example/v1",
+      customModel: "m",
+    });
+    store.setEndpoint("https://a.example/v2");
+    expect(store.getState().apiKey).toBe("key-a");
+    store.setEndpoint("https://b.example/v1");
+    expect(store.getState().apiKey).toBe("");
+    await store.test();
+    store.applyPreset(ENDPOINT_PRESETS.ollama);
+    await store.test();
+    expect(sent).toEqual([
+      ["b.example", null],
+      ["localhost:11434", null],
+    ]);
+    // Emptying the field on the way loses nothing
+    store.setEndpoint("");
+    store.setEndpoint("https://a.example/v1");
+    expect(store.getState().apiKey).toBe("key-a");
+  });
+
+  it("keeps a key typed before the endpoint while the URL is typed", async () => {
+    const { store } = await recording();
+    store.toggleCustom(true);
+    store.setApiKey("key-a");
+    for (const url of ["h", "https://a", "https://a.ex", "https://a.example/v1"])
+      store.setEndpoint(url);
+    expect(store.getState().apiKey).toBe("key-a");
+    // Once used there, it belongs there
+    await store.test();
+    store.setEndpoint("https://b.example/v1");
+    expect(store.getState().apiKey).toBe("");
   });
 });

@@ -74,6 +74,17 @@ export function removeWeb(kind: Kind, key: string): void {
   }
 }
 
+/**
+ * Where the key of these settings is sent: the custom endpoint, or the provider and its API URL. A
+ * key kept apart from its preferences is only given back for the target it was saved with.
+ */
+export function keyTarget(settings: Partial<LlmSettings>): string {
+  const endpoint = settings.customEndpoint?.trim().replace(/\/+$/, "");
+  return endpoint
+    ? `endpoint ${endpoint}`
+    : `provider ${settings.providerId || ""} ${settings.providerApi || ""}`;
+}
+
 const STRING_FIELDS = [
   "model",
   "providerId",
@@ -142,11 +153,13 @@ export function webStorage<E extends object = object>({
     },
     async save(settings, { rememberKey }) {
       const { apiKey, ...prefs } = settings;
-      const stored = writeWeb("localStorage", prefsKey, JSON.stringify({ ...prefs, rememberKey }));
+      // Not stored: the previous preferences keep their own key
+      if (!writeWeb("localStorage", prefsKey, JSON.stringify({ ...prefs, rememberKey })))
+        return false;
       removeWeb("localStorage", apiKeyKey);
       removeWeb("sessionStorage", apiKeyKey);
-      if (!apiKey) return stored;
-      return writeWeb(rememberKey ? "localStorage" : "sessionStorage", apiKeyKey, apiKey) && stored;
+      if (!apiKey) return true;
+      return writeWeb(rememberKey ? "localStorage" : "sessionStorage", apiKeyKey, apiKey);
     },
     async clear() {
       removeWeb("localStorage", prefsKey);

@@ -6,8 +6,8 @@ import { isWebslm, isWebslmModel, type WebslmProgress } from "./webslm.js";
 
 /**
  * Why a connection failed: the key was refused, the browser blocked the call,
- * another status, no answer in time, incomplete settings, or a custom endpoint
- * in plain http to another machine (not called, so the key never leaves in clear).
+ * another status, no answer in time, incomplete settings, or an endpoint in
+ * plain http to another machine (not called, so the key never leaves in clear).
  *
  * `cors` is a request that failed without a readable answer: offline, DNS, a
  * CORS refusal, or a key refused by a server that answers errors without CORS
@@ -56,6 +56,12 @@ export interface ListModelsOptions {
   timeoutMs?: number;
   fetch?: typeof fetch;
 }
+
+const INSECURE: ConnectionResult = {
+  ok: false,
+  reason: "insecure",
+  message: "Plain http is only allowed to this machine: use https",
+};
 
 const ENDPOINT_TIMEOUT_MS = 5000;
 const PROVIDER_TIMEOUT_MS = 10000;
@@ -139,6 +145,8 @@ async function getModels(
   options: ListModelsOptions,
   apiKey: string,
 ): Promise<ConnectionResult> {
+  // A key never crosses the network in clear
+  if (apiKey.trim() && endpointProblem(url) === "insecure-endpoint") return INSECURE;
   const doFetch = options.fetch ?? globalThis.fetch;
   try {
     const res = await doFetch(url, {
@@ -174,7 +182,10 @@ async function getModels(
   }
 }
 
-/** `GET {endpoint}/models` on an OpenAI-compatible server (Ollama, LM Studio…), with its model ids. */
+/**
+ * `GET {endpoint}/models` on an OpenAI-compatible server (Ollama, LM Studio…), with its model ids.
+ * With a key, plain http to another machine is `insecure` and is not called.
+ */
 export function listEndpointModels(
   endpoint: string,
   apiKey = "",
@@ -335,13 +346,13 @@ export async function testConnection(
   if (isWebslm(settings)) return testWebslm(settings, options);
   if (settings.customEndpoint) {
     const problem = endpointProblem(settings.customEndpoint);
-    if (problem === "insecure-endpoint")
-      return {
-        ok: false,
-        reason: "insecure",
-        message: "Plain http is only allowed to this machine: use https",
-      };
+    if (problem === "insecure-endpoint") return INSECURE;
     if (problem) return { ok: false, reason: "config", message: "Invalid endpoint URL" };
+  } else if (
+    settings.apiKey?.trim() &&
+    endpointProblem(settings.providerApi ?? "") === "insecure-endpoint"
+  ) {
+    return INSECURE;
   }
   if (options.mode === "generate") return generate(settings, options);
 

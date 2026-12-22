@@ -103,6 +103,13 @@ function errorObject(data: unknown): { type?: string; code?: string; message?: s
 /** Keys a provider's successful answer carries (Anthropic, OpenAI, Gemini, model lists). */
 const SUCCESS_KEYS = ["choices", "content", "candidates", "output", "data", "models"];
 
+/** Whether a member of a body holds anything: a gateway sends `data: null` (or `[]`, `{}`) with an error. */
+function isFilled(value: unknown): boolean {
+  if (value === undefined || value === null || value === "") return false;
+  if (Array.isArray(value)) return value.length > 0;
+  return typeof value !== "object" || Object.keys(value).length > 0;
+}
+
 function httpStatus(value: unknown): number | undefined {
   const n = typeof value === "string" ? Number(value) : value;
   return typeof n === "number" && Number.isInteger(n) && n >= 400 && n <= 599 ? n : undefined;
@@ -112,13 +119,13 @@ function httpStatus(value: unknown): number | undefined {
  * The HTTP status an error body sent with a 2xx status stands for, or null when the body is not
  * an error. Some gateways answer this way, e.g. Z.ai's `{"code":500,"msg":"404 NOT_FOUND"}` with
  * HTTP 200: an `error` member, `type: "error"`, `success: false`, or a 4xx/5xx `code` with a
- * message, on a body that carries nothing a successful answer does. The status is that code
- * when it is one, 502 otherwise.
+ * message, on a body that carries nothing a successful answer does (an empty or null `data` counts
+ * for nothing). The status is that code when it is one, 502 otherwise.
  */
 export function maskedErrorStatus(body: unknown): number | null {
   const root = Array.isArray(body) && body.length === 1 ? body[0] : body;
   if (!isRecord(root) || Array.isArray(root)) return null;
-  if (SUCCESS_KEYS.some((key) => root[key] !== undefined)) return null;
+  if (SUCCESS_KEYS.some((key) => isFilled(root[key]))) return null;
   const inner = isRecord(root.error) ? root.error : undefined;
   const hasMessage = str(root.msg) !== undefined || str(root.message) !== undefined;
   const isError =

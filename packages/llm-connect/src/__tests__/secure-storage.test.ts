@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { IDBFactory } from "fake-indexeddb";
+import { sealedStore } from "../sealed-store.js";
 import { secureStorage } from "../secure-storage.js";
 import { FullStorage, installStorages } from "./memory-storage.js";
 
@@ -267,5 +268,105 @@ describe("secureStorage", () => {
     globalThis.localStorage = new FullStorage();
     globalThis.sessionStorage = new FullStorage();
     expect(await storage.save({ apiKey: KEY, model: "m" }, { rememberKey: false })).toBe(false);
+  });
+});
+
+describe("secureStorage keeps a key with its own settings", () => {
+  const A = { apiKey: "", model: "", customEndpoint: "https://a.example/v1", customModel: "a" };
+  const B = { apiKey: KEY, model: "", customEndpoint: "https://b.example/v1", customModel: "b" };
+  const pair = (loaded: { customEndpoint?: string; apiKey?: string } | null | undefined) => [
+    loaded?.customEndpoint,
+    loaded?.apiKey,
+  ];
+
+  it("when the key cannot be stored: the page keeps the new pair, a reload the old one", async () => {
+    (globalThis as { indexedDB?: IDBFactory }).indexedDB = undefined;
+    const storage = secureStorage(options);
+    expect(await storage.save(A, { rememberKey: false })).toBe(true);
+    expect(await storage.save(B, { rememberKey: false })).toBe(false);
+    expect(pair(await storage.load())).toEqual([B.customEndpoint, KEY]);
+    expect(pair(await secureStorage(options).load())).toEqual([A.customEndpoint, ""]);
+    // The next save that works takes over
+    expect(await storage.save(A, { rememberKey: false })).toBe(true);
+    expect(pair(await storage.load())).toEqual([A.customEndpoint, ""]);
+  });
+
+  it("when the preferences cannot be stored", async () => {
+    const storage = secureStorage(options);
+    await storage.save({ ...A, apiKey: "key-of-a" }, { rememberKey: true });
+    const { setItem } = stores.local;
+    stores.local.setItem = () => {
+      throw new DOMException("full", "QuotaExceededError");
+    };
+    expect(await storage.save(B, { rememberKey: true })).toBe(false);
+    stores.local.setItem = setItem;
+    expect(pair(await storage.load())).toEqual([B.customEndpoint, KEY]);
+    expect(pair(await secureStorage(options).load())).toEqual([A.customEndpoint, "key-of-a"]);
+  });
+
+  it("when another tab saved other settings", async () => {
+    // Remembered keys: both tabs read the same database
+    const first = secureStorage(options);
+    await first.save({ ...A, apiKey: "key-of-a" }, { rememberKey: true });
+    expect(pair(await first.load())).toEqual([A.customEndpoint, "key-of-a"]);
+    await secureStorage(options).save(B, { rememberKey: true });
+    expect(pair(await first.load())).toEqual([B.customEndpoint, KEY]);
+
+    // Tab-only keys: the second tab has its own sessionStorage
+    await first.save({ ...A, apiKey: "key-of-a" }, { rememberKey: false });
+    const tab = globalThis.sessionStorage;
+    const other = installStorages();
+    globalThis.localStorage = stores.local;
+    await secureStorage(options).save(B, { rememberKey: false });
+    other.restore();
+    globalThis.localStorage = stores.local;
+    globalThis.sessionStorage = tab;
+    expect(pair(await first.load())).toEqual([B.customEndpoint, ""]);
+    expect(pair(await secureStorage(options).load())).toEqual([B.customEndpoint, ""]);
+  });
+
+  it("while a save is running", async () => {
+    const storage = secureStorage(options);
+    await storage.save({ ...A, apiKey: "key-of-a" }, { rememberKey: true });
+    const saving = storage.save(B, { rememberKey: true });
+    const seen = new Set<string>();
+    let done = false;
+    void saving.then(() => {
+      done = true;
+    });
+    while (!done) {
+      seen.add(pair(await storage.load()).join(" "));
+      // Let the save progress: a load answered from memory never leaves the microtask queue
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    for (const loaded of seen)
+      expect([`${A.customEndpoint} key-of-a`, `${B.customEndpoint} ${KEY}`]).toContain(loaded);
+  });
+
+  it("reads a tab-only key stored before keys were tied to their settings", async () => {
+    await secureStorage(options).save(B, { rememberKey: false });
+    stores.session.removeItem("prefs-key-target");
+    expect(stores.session.length).toBe(1);
+    expect(pair(await secureStorage(options).load())).toEqual([B.customEndpoint, KEY]);
+    // Nor is a note left by another version's save believed
+    stores.session.setItem("prefs-key-target", "another-record endpoint https://a.example/v1");
+    expect(pair(await secureStorage(options).load())).toEqual([B.customEndpoint, KEY]);
+  });
+});
+
+describe("secureStorage in a database shared with the app's own secrets", () => {
+  it("clears its key only, then the encryption key once nothing else needs it", async () => {
+    const storage = secureStorage(options);
+    const secrets = sealedStore({ dbName: options.dbName });
+    await storage.save({ apiKey: KEY, model: "m" }, { rememberKey: true });
+    await secrets.set("github-token", "token");
+    await storage.clear();
+    expect(await secrets.get("github-token")).toBe("token");
+    expect(await secrets.get("api-key")).toBeNull();
+    expect(await readSecrets()).toHaveLength(2);
+
+    await secrets.delete("github-token");
+    await storage.clear();
+    expect(await readSecrets()).toEqual([]);
   });
 });

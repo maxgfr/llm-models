@@ -16,6 +16,7 @@ import {
 } from "./catalog-client.js";
 import { type ConnectionResult, testConnection } from "./connection.js";
 import { browserLanguage, toLanguageCode } from "./language.js";
+import { DEFAULT_BASE_URLS, type ProviderKind } from "./provider-kind.js";
 import {
   activeKey,
   canSave,
@@ -123,15 +124,19 @@ export interface LlmSettingsStore<E extends object = object> {
   /** A dialog opens: drop unsaved edits and download the catalog if needed. */
   open(): void;
   retryCatalog(): void;
-  /** Switch provider and pick its recommended model. */
+  /**
+   * Switch provider and pick its recommended model. The key field follows the provider: the key
+   * typed for it since `open()`, else its saved one, else empty.
+   */
   selectProvider(id: string): void;
   selectModel(id: string): void;
   /** Set the key of the active slot. */
   setApiKey(key: string): void;
   setSearch(query: string): void;
   toggleCustom(on?: boolean): void;
-  /** Fill the endpoint, and the model when empty. */
+  /** Fill the endpoint, and the model when empty. The key follows it, as with `setEndpoint`. */
   applyPreset(preset: EndpointPreset): void;
+  /** Set the endpoint. A key given for another origin is not carried over to the new one. */
   setEndpoint(url: string): void;
   setCustomModel(model: string): void;
   setRememberKey(remember: boolean): void;
@@ -153,6 +158,16 @@ export interface LlmSettingsStore<E extends object = object> {
   save(extra?: Partial<E>): Promise<SaveResult<E>>;
   /** Forget the saved settings and the draft's key, endpoint and language. */
   clear(): Promise<void>;
+}
+
+/** The origin an endpoint's key belongs to, or "" while the URL is not one. */
+function originOf(url: string): string {
+  try {
+    const { protocol, origin } = new URL(url.trim());
+    return protocol === "https:" || protocol === "http:" ? origin : "";
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -249,6 +264,10 @@ export function createLlmSettingsStore<E extends object = object>(
   let testRun = 0;
   // Hub searches in flight (one per keystroke, say): searching until the last one ends
   let searches = 0;
+  // Keys left behind by a change of provider or endpoint, given back only to the one they belong to
+  const leftKeys = new Map<string, string>();
+  // The origin the endpoint's key was given for; "" while it was typed before any URL
+  let endpointKeyOrigin = "";
 
   function set(patch: Partial<Core>): void {
     const next: Core = { ...state, ...patch };
@@ -264,6 +283,39 @@ export function createLlmSettingsStore<E extends object = object>(
   function editDraft(patch: Partial<LlmDraft>): void {
     edited = true;
     set({ draft: { ...state.draft, ...patch }, testResult: null });
+  }
+
+  /** The saved key, when the saved settings call this provider (`custom` false) or endpoint origin. */
+  function savedKey(custom: boolean, owner: string): string {
+    const { saved } = state;
+    if (!saved || custom !== !!saved.customEndpoint) return "";
+    const savedOwner = saved.customEndpoint
+      ? originOf(saved.customEndpoint)
+      : saved.providerId || defaults.providerId;
+    return savedOwner === owner ? saved.apiKey : "";
+  }
+
+  /** The endpoint and the key that goes with it: a key never follows to another origin. */
+  function endpointPatch(customEndpoint: string): Partial<LlmDraft> {
+    const to = originOf(customEndpoint);
+    const { customApiKey } = state.draft;
+    if (endpointKeyOrigin === to || (!endpointKeyOrigin && customApiKey)) return { customEndpoint };
+    if (endpointKeyOrigin) leftKeys.set(endpointKeyOrigin, customApiKey);
+    const known = to ? (leftKeys.get(to) ?? savedKey(true, to)) : "";
+    endpointKeyOrigin = known ? to : "";
+    return { customEndpoint, customApiKey: known };
+  }
+
+  /** The key is about to be used with this endpoint: from now on it belongs to it. */
+  function bindEndpointKey(): void {
+    if (state.draft.custom && !endpointKeyOrigin)
+      endpointKeyOrigin = originOf(state.draft.customEndpoint);
+  }
+
+  /** The draft starts again from these settings. */
+  function resetKeys(saved: StoredSettings<E> | null): void {
+    leftKeys.clear();
+    endpointKeyOrigin = originOf(saved?.customEndpoint ?? "");
   }
 
   function fetchCatalog(): void {
@@ -301,7 +353,15 @@ export function createLlmSettingsStore<E extends object = object>(
         providerNpm: saved.providerNpm ?? "",
         providerApi: saved.providerApi ?? "",
       };
-    return DEFAULT_PROVIDER_META;
+    if (draft.providerId === DEFAULT_PROVIDER_META.providerId) return DEFAULT_PROVIDER_META;
+    // Never OpenAI's for another provider: the key would go there. Unknown ones fail when called.
+    const api = DEFAULT_BASE_URLS[draft.providerId as ProviderKind];
+    return {
+      providerId: draft.providerId,
+      providerName: draft.providerId,
+      providerNpm: api ? `@ai-sdk/${draft.providerId}` : draft.providerId,
+      providerApi: api ?? "",
+    };
   }
 
   function settings(): LlmSettings {
@@ -336,17 +396,22 @@ export function createLlmSettingsStore<E extends object = object>(
       const saved = await (options.storage.loadDraft ?? options.storage.load)();
       // Storage can answer after the user started typing: keep what they typed
       if (edited) set({ saved });
-      else set({ saved, draft: draftFrom(saved), search: "", testResult: null });
+      else {
+        resetKeys(saved);
+        set({ saved, draft: draftFrom(saved), search: "", testResult: null });
+      }
       return saved;
     },
 
     reset(saved) {
       edited = false;
+      resetKeys(saved);
       set({ saved, draft: draftFrom(saved), search: "", testResult: null });
     },
 
     open() {
       edited = false;
+      resetKeys(state.saved);
       set({ draft: draftFrom(state.saved), search: "", testing: false, testResult: null });
       fetchCatalog();
     },
@@ -356,13 +421,24 @@ export function createLlmSettingsStore<E extends object = object>(
     selectProvider(id) {
       // A model of the previous provider would be sent to the new one
       const model = defaultModelOf(state.catalog?.[id]) ?? "";
+      const { providerId: from } = state.draft;
+      let { apiKey } = state.draft;
+      if (id !== from) {
+        leftKeys.set(`provider ${from}`, apiKey);
+        apiKey = leftKeys.get(`provider ${id}`) ?? savedKey(false, id);
+      }
       edited = true;
-      set({ draft: { ...state.draft, providerId: id, model }, search: "", testResult: null });
+      set({
+        draft: { ...state.draft, providerId: id, model, apiKey },
+        search: "",
+        testResult: null,
+      });
     },
 
     selectModel: (model) => editDraft({ model }),
 
     setApiKey(key) {
+      if (state.draft.custom) endpointKeyOrigin = originOf(state.draft.customEndpoint);
       editDraft(state.draft.custom ? { customApiKey: key } : { apiKey: key });
     },
 
@@ -374,12 +450,12 @@ export function createLlmSettingsStore<E extends object = object>(
 
     applyPreset(preset) {
       editDraft({
-        customEndpoint: preset.endpoint,
+        ...endpointPatch(preset.endpoint),
         ...(!state.draft.customModel.trim() && preset.model ? { customModel: preset.model } : {}),
       });
     },
 
-    setEndpoint: (customEndpoint) => editDraft({ customEndpoint }),
+    setEndpoint: (customEndpoint) => editDraft(endpointPatch(customEndpoint)),
     setCustomModel: (customModel) => editDraft({ customModel }),
     setRememberKey: (rememberKey) => editDraft({ rememberKey }),
     setLanguage: (language) => editDraft({ language: toLanguageCode(language) }),
@@ -387,6 +463,7 @@ export function createLlmSettingsStore<E extends object = object>(
     settings,
 
     async test(testOptions = {}) {
+      bindEndpointKey();
       const run = ++testRun;
       const latest = () => run === testRun;
       set({ testing: true, testResult: null, loadProgress: null });
@@ -449,6 +526,7 @@ export function createLlmSettingsStore<E extends object = object>(
       if (!canSave(draft)) return { ok: false, reason: "incomplete" };
       const problem = draft.custom ? endpointProblem(draft.customEndpoint) : null;
       if (problem) return { ok: false, reason: problem };
+      bindEndpointKey();
       const saved = { ...settings(), ...extra } as LlmSettings & E;
       const persisted =
         (await options.storage.save(saved, { rememberKey: draft.rememberKey })) !== false;
@@ -459,6 +537,7 @@ export function createLlmSettingsStore<E extends object = object>(
 
     async clear() {
       await options.storage.clear();
+      resetKeys(null);
       set({
         saved: null,
         draft: {

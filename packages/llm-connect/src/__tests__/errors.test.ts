@@ -122,5 +122,10 @@ describe("maskedErrorStatus", () => {
     expect(maskedErrorStatus({ data: [{ id: "m" }] })).toBeNull();
     expect(maskedErrorStatus({ code: 0, msg: "ok" })).toBeNull();
     expect(maskedErrorStatus("text")).toBeNull();
+    // Members a successful answer fills, sent empty with the error
+    for (const data of [null, [], {}, ""])
+      expect(maskedErrorStatus({ success: false, code: 401, msg: "Denied", data })).toBe(401);
+    expect(maskedErrorStatus({ code: 404, message: "no model", models: null })).toBe(404);
+    expect(maskedErrorStatus({ object: "list", data: [] })).toBeNull();
   });
 });

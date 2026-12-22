@@ -126,3 +126,20 @@ describe("webStorage deprecation", () => {
     expect(stores.local.getItem("key")).toBeNull();
   });
 });
+
+it("webStorage: preferences that cannot be stored leave the previous key with them", async () => {
+  const stores = installStorages();
+  try {
+    const storage = webStorage({ prefsKey: "p", apiKeyKey: "k" });
+    await storage.save({ apiKey: "key-a", model: "a", providerId: "a" }, { rememberKey: false });
+    stores.local.setItem = () => {
+      throw new DOMException("full", "QuotaExceededError");
+    };
+    expect(
+      await storage.save({ apiKey: "key-b", model: "b", providerId: "b" }, { rememberKey: false }),
+    ).toBe(false);
+    expect(await storage.load()).toMatchObject({ providerId: "a", apiKey: "key-a" });
+  } finally {
+    stores.restore();
+  }
+});

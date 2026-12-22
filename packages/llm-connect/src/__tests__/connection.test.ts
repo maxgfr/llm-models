@@ -525,3 +525,43 @@ describe("testConnection, auto mode", () => {
 afterEach(() => {
   calls = [];
 });
+
+describe("plain http to another machine", () => {
+  const remote = "http://models.example.org/v1";
+
+  it("is never sent a key, whichever way the models are listed", async () => {
+    const fetch = fakeFetch(() => json({ data: [] }));
+    expect(await listEndpointModels(remote, "key", { fetch })).toMatchObject({
+      ok: false,
+      reason: "insecure",
+    });
+    for (const mode of ["models", "auto", "generate"] as const)
+      for (const providerNpm of ["@ai-sdk/openai-compatible", "@ai-sdk/anthropic"])
+        expect(
+          await testConnection(
+            { apiKey: "key", model: "m", providerNpm, providerApi: remote },
+            { fetch, mode },
+          ),
+        ).toMatchObject({ ok: false, reason: "insecure" });
+    expect(calls).toEqual([]);
+  });
+
+  it("stays reachable on this machine, and through a relative proxy path", async () => {
+    const fetch = fakeFetch(() => json({ data: [] }));
+    expect(await listEndpointModels("http://127.0.0.1:8080/v1", "key", { fetch })).toMatchObject({
+      ok: true,
+    });
+    const proxied = { apiKey: "key", model: "m", providerApi: "/api/openai/v1" };
+    expect(await testConnection(proxied, { fetch })).toMatchObject({ ok: true });
+  });
+});
+
+it("reads a refused key in an HTTP 200 body whose data is null", async () => {
+  const fetch = fakeFetch(() => json({ success: false, code: 401, msg: "Denied", data: null }));
+  expect(
+    await testConnection(
+      { apiKey: "key", model: "m", providerApi: "https://api.x.org" },
+      { fetch },
+    ),
+  ).toEqual({ ok: false, reason: "auth", status: 401, message: "Denied" });
+});

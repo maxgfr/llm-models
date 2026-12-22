@@ -88,3 +88,9 @@ describe("legacy sealed-store migration", () => {
     expect((await secureStorage({ dbName: DB, prefsKey: "prefs" }).load())?.apiKey).toBe(sample);
   });
 });
+
+it("clearing the settings keeps the historical key other legacy records need", async () => {
+  await putLegacy("token");
+  await secureStorage({ prefsKey: "prefs", dbName: DB }).clear();
+  expect(await sealedStore({ dbName: DB }).get("token")).toBe(sample);
+});

@@ -64,6 +64,11 @@ export interface SealedStore {
    * {@link SealedStoreError} `unsupported` for a record or key of another format.
    */
   unseal(name: string, record: unknown): Promise<string | null>;
+  /**
+   * Remove the value, whatever its format, and the key with it when the database holds no other
+   * value: copies made with `seal` then no longer open.
+   */
+  forget(name: string): Promise<void>;
   /** Remove every value and the key: whatever was sealed with it no longer opens. */
   destroy(): Promise<void>;
 }
@@ -401,6 +406,22 @@ export function sealedStore({ dbName }: SealedStoreOptions): SealedStore {
       if (!available) return;
       try {
         await withStore("readwrite", (s) => s.delete(name));
+      } catch {
+        // Nothing to clean up
+      }
+    },
+    async forget(name) {
+      if (!available) return;
+      try {
+        // One transaction: a value another tab stores meanwhile keeps its key
+        await withStore("readwrite", (s) => {
+          s.delete(name);
+          const left = s.getAllKeys();
+          left.onsuccess = () => {
+            if (left.result.every((id) => id === DATA_KEY_ID || id === LEGACY_KEY_ID)) s.clear();
+          };
+          return left;
+        });
       } catch {
         // Nothing to clean up
       }

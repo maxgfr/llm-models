@@ -318,4 +318,78 @@ describe("vaultStorage with a record of another format", () => {
     await expect(vault.get("openai")).rejects.toMatchObject({ code: "unsupported" });
     expect(await vault.list()).toEqual(["openai"]);
   });
+
+  it("is kept by a keyless save while the vault is locked too", async () => {
+    const future = await seedForeign();
+    vault.lock();
+    const storage = vaultStorage({ vault, prefsKey: "prefs", keyName: () => "openai" });
+    const endpoint = { apiKey: "", model: "", customEndpoint: "http://localhost:1/v1" };
+    await expect(storage.save(endpoint, { rememberKey: true })).rejects.toMatchObject({
+      code: "unsupported",
+    });
+    expect(stores.local.getItem("prefs")).toBeNull();
+    await vault.unlock(PASSPHRASE);
+    await expect(vault.get("openai")).rejects.toMatchObject({ code: "unsupported" });
+    expect(future[0]).toBe(3);
+    // A record this version reads is still replaced by "no key" while locked
+    await vault.delete("openai");
+    await vault.set("openai", "test-key-1");
+    vault.lock();
+    await expect(vault.get("openai")).rejects.toMatchObject({ code: "locked" });
+    expect(await storage.save(endpoint, { rememberKey: true })).toBe(true);
+    expect(await vault.list()).toEqual([]);
+  });
+});
+
+describe("vaultStorage keeps a key with its own endpoint", () => {
+  const A = {
+    apiKey: "key-a",
+    model: "",
+    customEndpoint: "https://a.example/v1",
+    customModel: "a",
+  };
+  const B = {
+    apiKey: "key-b",
+    model: "",
+    customEndpoint: "https://b.example/v1",
+    customModel: "b",
+  };
+
+  it("when the preferences or the key cannot be stored", async () => {
+    await vault.create(PASSPHRASE);
+    const storage = vaultStorage({ vault, prefsKey: "prefs" });
+    await storage.save(A, { rememberKey: true });
+    const { setItem } = stores.local;
+    stores.local.setItem = () => {
+      throw new DOMException("full", "QuotaExceededError");
+    };
+    expect(await storage.save(B, { rememberKey: true })).toBe(false);
+    stores.local.setItem = setItem;
+    expect(await storage.load()).toMatchObject(B);
+    expect(await vaultStorage({ vault, prefsKey: "prefs" }).load()).toMatchObject(A);
+
+    const failing: KeyVault = Object.create(vault, {
+      set: {
+        value: async () => {
+          throw new Error("disk");
+        },
+      },
+    });
+    await expect(
+      vaultStorage({ vault: failing, prefsKey: "prefs" }).save(B, { rememberKey: true }),
+    ).rejects.toThrow("disk");
+    expect(await vaultStorage({ vault, prefsKey: "prefs" }).load()).toMatchObject(A);
+  });
+
+  it("when another tab saved another endpoint", async () => {
+    await vault.create(PASSPHRASE);
+    const first = vaultStorage({ vault, prefsKey: "prefs" });
+    await first.save(A, { rememberKey: false });
+    expect(await first.load()).toMatchObject(A);
+    await vaultStorage({ vault, prefsKey: "prefs" }).save(
+      { ...B, apiKey: "" },
+      { rememberKey: false },
+    );
+    expect(await first.load()).toMatchObject({ ...B, apiKey: "" });
+  });
 });

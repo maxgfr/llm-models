@@ -1,6 +1,7 @@
 import { sealedStore } from "./sealed-store.js";
-import { isConfigured } from "./settings.js";
+import { isConfigured, type LlmSettings } from "./settings.js";
 import {
+  keyTarget,
   readPrefs,
   readWeb,
   removeWeb,
@@ -12,13 +13,18 @@ import {
 export interface SecureStorageOptions {
   /** localStorage key of the non-secret preferences (JSON). */
   prefsKey: string;
-  /** IndexedDB database holding the encryption key and a remembered API key. */
+  /**
+   * IndexedDB database holding the encryption key and a remembered API key (as `api-key`). It may
+   * be the one of the app's own `sealedStore`; two `secureStorage`s need a database each.
+   */
   dbName: string;
   /** sessionStorage key of a key kept for the tab only. Default `${prefsKey}-key`. */
   sessionKey?: string;
 }
 
 const API_KEY_ID = "api-key";
+/** Start of a sealed record in base64 (version, header and nonce): enough to tell two apart. */
+const RECORD_ID_LENGTH = 48;
 
 function toBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -53,15 +59,37 @@ function fromBase64(text: string): Uint8Array {
  * from a newer llm-connect) is not taken for an absent one: `load`, `loadDraft`
  * and `save` reject with a `SealedStoreError` whose code is `unsupported`, and
  * nothing overwrites or deletes it but `clear()`.
+ *
+ * A key is only given back with the provider or endpoint it was saved for.
+ * Settings that could not be stored are kept whole for the page, and `clear()`
+ * leaves the other secrets of the database alone.
  */
 export function secureStorage<E extends object = object>({
   prefsKey,
   dbName,
   sessionKey = `${prefsKey}-key`,
 }: SecureStorageOptions): SettingsStorage<E> {
-  // The key as last saved or decrypted; null until read once
-  let memoryKey: string | null = null;
+  // Settings that could not be stored, whole: their key must not meet the preferences still stored
+  let page: StoredSettings<E> | null = null;
   const sealed = sealedStore({ dbName });
+  // Beside a tab-only key: which record it is about, and where its key goes. Preferences are shared
+  // by every tab, this key is not: another tab may have saved another provider since.
+  const targetKey = `${sessionKey}-target`;
+  const targetNote = (raw: string, settings: Partial<StoredSettings<E>>) =>
+    `${raw.slice(0, RECORD_ID_LENGTH)} ${keyTarget(settings)}`;
+
+  /** Whether the tab-only key was saved for other settings; false when nothing says so (older versions). */
+  function sessionKeyIsForeign(prefs: StoredSettings<E>): boolean {
+    const raw = readWeb("sessionStorage", sessionKey);
+    const note = readWeb("sessionStorage", targetKey);
+    if (!raw || !note?.startsWith(`${raw.slice(0, RECORD_ID_LENGTH)} `)) return false;
+    return note !== targetNote(raw, prefs);
+  }
+
+  function removeSessionKey(): void {
+    removeWeb("sessionStorage", sessionKey);
+    removeWeb("sessionStorage", targetKey);
+  }
 
   function sessionSecret(): unknown {
     const raw = readWeb("sessionStorage", sessionKey);
@@ -114,22 +142,29 @@ export function secureStorage<E extends object = object>({
   }
 
   /** Whether the key will survive a reload (no key to keep counts as kept). */
-  async function writeKey(apiKey: string, rememberKey: boolean): Promise<boolean> {
+  async function writeKey(
+    settings: LlmSettings & E,
+    apiKey: string,
+    rememberKey: boolean,
+  ): Promise<boolean> {
     if (!sealed.available) return !apiKey;
     if (!apiKey) {
       await sealed.delete(API_KEY_ID);
-      removeWeb("sessionStorage", sessionKey);
+      removeSessionKey();
       return true;
     }
     if (rememberKey) {
       const saved = await sealed.set(API_KEY_ID, apiKey);
-      if (saved) removeWeb("sessionStorage", sessionKey);
+      if (saved) removeSessionKey();
       return saved;
     }
     try {
-      const secret = await sealed.seal(API_KEY_ID, apiKey);
-      const saved = writeWeb("sessionStorage", sessionKey, toBase64(secret));
-      if (saved) await sealed.delete(API_KEY_ID);
+      const secret = toBase64(await sealed.seal(API_KEY_ID, apiKey));
+      const saved = writeWeb("sessionStorage", sessionKey, secret);
+      if (saved) {
+        writeWeb("sessionStorage", targetKey, targetNote(secret, settings));
+        await sealed.delete(API_KEY_ID);
+      }
       return saved;
     } catch {
       // IndexedDB blocked or full: the key lasts for this page
@@ -138,10 +173,18 @@ export function secureStorage<E extends object = object>({
   }
 
   async function loadDraft(): Promise<StoredSettings<E> | null> {
-    const prefs = readPrefs<E>(prefsKey);
-    if (!prefs) return null;
-    if (memoryKey === null) memoryKey = await readKey(prefs.rememberKey === true);
-    return { ...prefs, apiKey: memoryKey };
+    for (let attempt = 0; ; attempt++) {
+      if (page) return { ...page };
+      const raw = readWeb("localStorage", prefsKey);
+      const prefs = readPrefs<E>(prefsKey);
+      if (!prefs) return null;
+      const remembered = prefs.rememberKey === true;
+      if (!remembered && sessionKeyIsForeign(prefs)) return prefs;
+      const apiKey = await readKey(remembered);
+      // Saved again meanwhile (here or in another tab): this key may not be theirs
+      if (!page && readWeb("localStorage", prefsKey) === raw) return { ...prefs, apiKey };
+      if (attempt === 5) return prefs;
+    }
   }
 
   return {
@@ -154,19 +197,31 @@ export function secureStorage<E extends object = object>({
       await refuseForeignKey();
       const { apiKey, ...prefs } = settings;
       const previous = readWeb("localStorage", prefsKey);
-      const stored = writeWeb("localStorage", prefsKey, JSON.stringify({ ...prefs, rememberKey }));
-      memoryKey = apiKey;
-      if (!stored) return false;
-      const kept = await writeKey(apiKey, rememberKey);
+      // Held until both halves are stored: a load in between must not pair new preferences and old key
+      const held = { ...settings, rememberKey } as StoredSettings<E>;
+      page = held;
+      if (!writeWeb("localStorage", prefsKey, JSON.stringify({ ...prefs, rememberKey })))
+        return false;
+      let kept = false;
+      try {
+        kept = await writeKey(settings, apiKey, rememberKey);
+      } catch (error) {
+        // A record of another format, written meanwhile: nothing was saved
+        if (page === held) page = null;
+        if (previous === null) removeWeb("localStorage", prefsKey);
+        else writeWeb("localStorage", prefsKey, previous);
+        throw error;
+      }
       // If replacement fails, preserve both the old secret and the preference that selects it.
       if (!kept && previous !== null) writeWeb("localStorage", prefsKey, previous);
+      if (kept && page === held) page = null;
       return kept;
     },
     async clear() {
-      memoryKey = null;
+      page = null;
       removeWeb("localStorage", prefsKey);
-      removeWeb("sessionStorage", sessionKey);
-      await sealed.destroy();
+      removeSessionKey();
+      await sealed.forget(API_KEY_ID);
     },
   };
 }

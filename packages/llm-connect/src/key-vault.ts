@@ -128,7 +128,10 @@ export interface KeyVault {
   isRememberedOnDevice(): Promise<boolean>;
   /** Remove the device copy: the next load asks for the passphrase. */
   forgetDevice(): Promise<void>;
-  /** The secret stored under `name`, or null. Throws `locked` or `tampered`. */
+  /**
+   * The secret stored under `name`, or null. Throws `locked` or `tampered`, and `unsupported` for a
+   * record of another format, which shows without the key: also while locked.
+   */
   get(name: string): Promise<string | null>;
   set(name: string, secret: string): Promise<void>;
   /** Also works while locked: removing a record needs no key. */
@@ -595,6 +598,22 @@ export function createKeyVault({
     return vaultKey;
   }
 
+  /**
+   * The record stored under `name`, or undefined. Throws `unsupported` when it is of another
+   * format (a newer llm-connect), so that it is neither read as absent nor replaced.
+   */
+  async function readRecord(name: string): Promise<unknown> {
+    const stored = await (backend as Backend).get(SECRETS, name);
+    if (stored === undefined) return undefined;
+    try {
+      readBlob(stored, `record ${name}`);
+    } catch (error) {
+      if (error instanceof KeyVaultError && error.code === "unsupported") throw error;
+      // Malformed or tampered: for the caller to report or replace
+    }
+    return stored;
+  }
+
   async function reset(): Promise<void> {
     await load();
     wipe();
@@ -733,8 +752,8 @@ export function createKeyVault({
         touch();
         return plain.get(name) ?? null;
       }
+      const stored = await readRecord(name);
       const { pq, id, at } = await unlocked();
-      const stored = await (backend as Backend).get(SECRETS, name);
       if (stored === undefined) return null;
       const record = readBlob(stored, `record ${name}`);
       if (record.length < 1 + AEAD_OVERHEAD)
@@ -763,16 +782,7 @@ export function createKeyVault({
         return;
       }
       const { pq, id, at } = await unlocked();
-      // A record of another format (a newer llm-connect) is refused, never replaced
-      const existing = await (backend as Backend).get(SECRETS, name);
-      if (existing !== undefined) {
-        try {
-          readBlob(existing, `record ${name}`);
-        } catch (error) {
-          if (error instanceof KeyVaultError && error.code === "unsupported") throw error;
-          // Malformed or tampered: replaced by the new value
-        }
-      }
+      await readRecord(name);
       const bytes = utf8(secret);
       const record = versioned(
         VAULT_FORMAT_VERSION,

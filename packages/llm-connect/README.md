@@ -337,7 +337,8 @@ A test is free unless you ask for a generation:
   (404, 405 or 501, the request blocked by the browser, or no API URL). A refused key (401/403),
   another status or a timeout stays the verdict. Passing `auto` opts in to that generation.
 
-A custom endpoint in plain http to another machine is not called at all (`insecure`).
+A custom endpoint in plain http to another machine is not called at all (`insecure`), nor is a
+provider API in plain http when there is a key.
 
 webslm settings are tested by downloading and loading the model, with progress (see
 [Models in the page](#models-in-the-page-webslm)).
@@ -348,7 +349,8 @@ network". `fetch` is used for every request of the test, the listing and the gen
 message never contains the key. A listing answered with HTTP 200 and an error body fails with
 that error's status and message.
 
-`listEndpointModels(endpoint, apiKey?)` lists the models of an OpenAI-compatible server.
+`listEndpointModels(endpoint, apiKey?)` lists the models of an OpenAI-compatible server. With a key,
+plain http to another machine is refused the same way (`insecure`).
 
 ## The settings store
 
@@ -356,6 +358,11 @@ that error's status and message.
 retried on demand), provider and model choice with the recommended model applied, model search,
 two key slots (the provider's and the custom endpoint's, so toggling keeps both), local endpoint
 presets, connection test, validation and storage.
+
+A key stays with what it was given for. `selectProvider` empties the key field, or fills it with the
+key typed for that provider since `open()` or saved for it; so choose the provider before setting its
+key. `setEndpoint` and `applyPreset` do the same when the endpoint's origin changes. Without a
+catalog, a provider llm-connect does not know cannot be tested: its key is not sent to OpenAI.
 
 ```ts
 import { createLlmSettingsStore, liveCatalog, secureStorage } from "llm-connect";
@@ -437,7 +444,14 @@ these requests and for `fallbackUrl`.
   reload and goes away with the tab;
 - without IndexedDB or WebAssembly (some private modes, or a Content-Security-Policy without
   `'wasm-unsafe-eval'`), the key lasts for the page, in memory;
-- `clear()` removes the preferences, the ciphertext and the encryption key.
+- a key is only given back with the settings it was saved with: when `save` resolves to `false` the
+  page keeps the new settings whole and a reload finds the previous ones whole, and a tab-only key is
+  not used for the provider or endpoint another tab saved since (`${sessionKey}-target` notes, in
+  clear, the one it is for);
+- `clear()` removes the preferences and the ciphertext, and the encryption key when `dbName` holds no
+  other secret: those an app keeps there with `sealedStore` stay readable. Copies it made with `seal`
+  and keeps elsewhere are not seen: give those a database of their own. Two `secureStorage`s also need
+  one each.
 - a key saved by llm-connect 2.11 or earlier (AES-GCM) is read and re-sealed on first successful use. The previous record remains intact if the PQBox write fails. New saves use PQBox only.
 - a key sealed in a format this version does not read (another version byte, from a newer
   llm-connect) is not taken for a missing one: `load`, `loadDraft` and `save` reject with a
@@ -494,7 +508,7 @@ await secrets.delete("github-token");
   IndexedDB/WebAssembly); a value is never written in clear.
 - `seal(name, value)` / `unseal(name, record)` seal without storing, for a copy kept elsewhere
   (`secureStorage` keeps a tab-only key in `sessionStorage` this way). `destroy()` removes every
-  value and the key.
+  value and the key; `forget(name)` removes one value, and the key when it was the last.
 - The same limit as `secureStorage`: script on the same origin can read the key and decrypt.
   Prefix `dbName` with the app on a shared origin, and use the vault where a passphrase is acceptable.
 - `llm-connect/sealed-store` exports it alone, importing only pqbox: an app that only seals a
@@ -554,7 +568,7 @@ read yet), `empty` (no vault: `create`), `locked` (`unlock`), `unlocked`.
 | `lock()` | Wipe the vault key from memory; reads that were in flight fail with `locked` |
 | `touch()` | Restart the `autoLockMs` timer (user activity); every read and write also does |
 | `changePassphrase(old, new)` | Rewrap the vault key under the new passphrase; secrets are not re-encrypted |
-| `get(name)`, `set(name, secret)` | Need the vault unlocked (`locked` otherwise) |
+| `get(name)`, `set(name, secret)` | Need the vault unlocked (`locked` otherwise); `get` says `unsupported` even while locked |
 | `delete(name)`, `list()` | Also work while locked: names are stored in clear, and deleting needs no key |
 | `isRememberedOnDevice()`, `forgetDevice()` | Whether the vault unlocks itself on load; remove that copy |
 | `reset()` (alias `destroy()`) | Delete the vault and every secret, without the passphrase |
@@ -629,14 +643,15 @@ vault is not evicted under storage pressure; browsers may decline.
 `vaultStorage` stores the key of the saved settings under `keyName(settings)` (the provider id, or
 `"custom"` for a custom endpoint), so each provider keeps its own; preferences go to `localStorage`
 without the key. While the vault is locked the key reads as empty (`load()` gives null for a
-provider) and saving a key throws `locked`. A key saved with `rememberKey: false` stays in memory
+provider) and saving a key throws `locked`. A save never replaces or deletes a record of another
+format (`unsupported`), locked or not, and one that fails leaves the previous preferences and key. A key saved with `rememberKey: false` stays in memory
 for the page and is forgotten on lock. `clear()` removes the saved provider's key only; the vault
 keeps the others (`vault.reset()` removes everything). To fill the form when the user switches
 provider, read `vault.get(providerId)` and pass it to `store.setApiKey`.
 
 `migrateToVault(from, to)` moves saved settings from `secureStorage` or `webStorage` to a
 `vaultStorage`: the key is written to the (unlocked) vault first and read back from IndexedDB, then
-`from.clear()` erases the old copy (and `secureStorage`'s encryption key), then the preferences are
+`from.clear()` erases the old copy (and `secureStorage`'s encryption key when nothing else uses it), then the preferences are
 written again. It resolves to whether a key moved. The old copy stays in place (and it resolves to
 `false`) when there is no key, when the preferences could not be stored, and when the vault only
 lives for the page (`vault.persistent` is false: IndexedDB blocked, or pqbox could not load), since

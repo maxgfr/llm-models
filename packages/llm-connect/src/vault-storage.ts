@@ -1,7 +1,9 @@
 import { type KeyVault, KeyVaultError } from "./key-vault.js";
 import { isConfigured, type LlmSettings } from "./settings.js";
 import {
+  keyTarget,
   readPrefs,
+  readWeb,
   removeWeb,
   type SettingsStorage,
   type StoredSettings,
@@ -43,22 +45,28 @@ export function defaultKeyName(settings: Partial<LlmSettings>): string {
  * `KeyVaultError` with the code `locked`: unlock first. A key saved with
  * `rememberKey: false` stays in memory for the page and is forgotten on lock.
  * A key stored in a format this version does not read rejects with the code
- * `unsupported`, on load and on save, and is never overwritten.
+ * `unsupported`, on load and on save (also while locked), and is never
+ * overwritten or deleted by a save. A save that fails leaves the previous
+ * preferences and key as they were.
  */
 export function vaultStorage<E extends object = object>({
   vault,
   prefsKey,
   keyName = defaultKeyName,
 }: VaultStorageOptions): SettingsStorage<E> {
-  // Keys of the session only (rememberKey: false), dropped when the vault locks
-  const memory = new Map<string, string>();
+  /**
+   * Settings whose key lasts for the page, dropped when the vault locks: saved with `rememberKey:
+   * false`, or whose preferences could not be stored (`stored` false).
+   */
+  let page: { settings: StoredSettings<E>; stored: boolean } | null = null;
   vault.subscribe((state) => {
-    if (state !== "unlocked") memory.clear();
+    if (state !== "unlocked") page = null;
   });
 
-  async function readKey(name: string): Promise<string> {
-    const kept = memory.get(name);
-    if (kept !== undefined) return kept;
+  async function readKey(prefs: StoredSettings<E>): Promise<string> {
+    // One name covers every custom endpoint: only the one this key was saved for gets it
+    if (page && keyTarget(page.settings) === keyTarget(prefs)) return page.settings.apiKey;
+    const name = keyName(prefs);
     await vault.load();
     if (vault.isLocked) return "";
     try {
@@ -72,9 +80,10 @@ export function vaultStorage<E extends object = object>({
   }
 
   async function loadDraft(): Promise<StoredSettings<E> | null> {
+    if (page && !page.stored) return { ...page.settings };
     const prefs = readPrefs<E>(prefsKey);
     if (!prefs) return null;
-    return { ...prefs, apiKey: await readKey(keyName(prefs)) };
+    return { ...prefs, apiKey: await readKey(prefs) };
   }
 
   const storage: SettingsStorage<E> = {
@@ -88,24 +97,35 @@ export function vaultStorage<E extends object = object>({
       const name = keyName(settings);
       await vault.load();
       if (apiKey && vault.isLocked) throw new KeyVaultError("locked", "Unlock the vault first");
-      // A record of another format is neither replaced nor deleted
-      if (!vault.isLocked)
-        await vault.get(name).catch((error: unknown) => {
-          if (isUnsupported(error)) throw error;
-          return null;
-        });
-      if (apiKey && rememberKey) await vault.set(name, apiKey);
-      else await vault.delete(name);
-      memory.delete(name);
-      if (apiKey && !rememberKey) memory.set(name, apiKey);
-      return writeWeb("localStorage", prefsKey, JSON.stringify({ ...prefs, rememberKey }));
+      // A record of another format is neither replaced nor deleted; the vault tells even while locked
+      await vault.get(name).catch((error: unknown) => {
+        if (isUnsupported(error)) throw error;
+        return null;
+      });
+      const held = { ...settings, rememberKey } as StoredSettings<E>;
+      const previous = readWeb("localStorage", prefsKey);
+      // Preferences first: were they to fail after the key, the old endpoint would get the new key
+      if (!writeWeb("localStorage", prefsKey, JSON.stringify({ ...prefs, rememberKey }))) {
+        page = { settings: held, stored: false };
+        return false;
+      }
+      try {
+        if (apiKey && rememberKey) await vault.set(name, apiKey);
+        else await vault.delete(name);
+      } catch (error) {
+        if (previous === null) removeWeb("localStorage", prefsKey);
+        else writeWeb("localStorage", prefsKey, previous);
+        throw error;
+      }
+      page = apiKey && !rememberKey ? { settings: held, stored: true } : null;
+      return true;
     },
     async clear() {
       const prefs = readPrefs<E>(prefsKey);
+      page = null;
       removeWeb("localStorage", prefsKey);
       if (!prefs) return;
       const name = keyName(prefs);
-      memory.delete(name);
       try {
         await vault.delete(name);
       } catch {
