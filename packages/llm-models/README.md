@@ -230,6 +230,12 @@ llm-models cheapest -C reasoning --min-context 100000
 
 `cheapest` and `recommend` never suggest a deprecated model.
 
+They also leave out subscription-plan catalogues (`zai-coding-plan`, `minimax-coding-plan`…), and so
+does `find` when it sorts by `cost_input` or `cost_output`: models.dev lists most of their models at $0
+because the subscription is what is paid. A model that is free without a subscription stays listed. A
+line on stderr says how many were left out (`--quiet` hides it); `--include-plans` keeps them, and
+`find -p zai-coding-plan` lists that plan.
+
 #### Recommendations
 
 Get model recommendations for a specific use case:
@@ -546,6 +552,9 @@ Exposes 14 tools:
 | `list_image_models` | Image models with their settings and prices, like `image` |
 | `list_speech_models` | Text-to-speech models with their voices and prices, like `speech` |
 
+`cheapest_models`, `recommend_models` and `find_models` sorted by cost leave subscription-plan
+catalogues out and say how many in a second text block; `include_plans: true` keeps them.
+
 Enum parameters (capability, status, sort, use case) are validated, so a typo is an error rather
 than an empty result.
 
@@ -574,6 +583,7 @@ than an empty result.
 | `-f, --family <name>` | Filter by model family (e.g. gpt, claude, gemini) |
 | `--sort <field>` | Sort: cost_input, cost_output, context_length, release_date, name, knowledge_cutoff, value |
 | `--desc` | Sort descending (models without a value for the field always sort last); needs `--sort` or `defaults.sort` |
+| `--include-plans` | Keep subscription-plan catalogues, which a sort by `cost_input` or `cost_output` leaves out unless `-p` is given (also on `cheapest` and `recommend`) |
 | `-n, --limit <n>` | Max results; `0` = all (default: 20 in table/Markdown output, all otherwise) |
 | `-c, --count` | Show model count only |
 | `--ids-only` | Output model IDs only, one per line |
@@ -641,6 +651,8 @@ const cheap = await findModels({
   filter: { capability: "reasoning" },
   sort: "cost_input",
   limit: 5,
+  // Subscription-plan catalogues are left out of a sort by price, of cheapestModels and of
+  // recommendModels. `includePlans: true` keeps them, `onPlansLeftOut` gets their number.
 });
 
 // Look one model up the way `info` does (throws "not found" / "Ambiguous")

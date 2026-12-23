@@ -1,6 +1,26 @@
 import { normalizeModality } from "../catalog.js";
 import type { ModelFilter, ModelSortField, UnifiedModel } from "../types.js";
 import { fetchUnifiedModels } from "./normalize.js";
+import { isPlanProvider } from "./resolve.js";
+
+/**
+ * Subscription-plan catalogues ("zai-coding-plan") are mostly published at $0
+ * because the plan is what gets paid, so rankings by price leave them out.
+ */
+export interface PlanOptions {
+  /** Keep the models of subscription-plan catalogues. */
+  includePlans?: boolean;
+  /** Called with the number of matching models left out, when there are some. */
+  onPlansLeftOut?: (count: number) => void;
+}
+
+/** `models` without the subscription-plan catalogues, unless `includePlans`. */
+export function leaveOutPlans(models: UnifiedModel[], options: PlanOptions = {}): UnifiedModel[] {
+  if (options.includePlans) return models;
+  const kept = models.filter((m) => !isPlanProvider(m.provider));
+  if (kept.length < models.length) options.onPlansLeftOut?.(models.length - kept.length);
+  return kept;
+}
 
 export function filterModels(models: UnifiedModel[], filter: ModelFilter): UnifiedModel[] {
   let result = models;
@@ -116,16 +136,28 @@ export function sortModels(
   });
 }
 
-export async function findModels(options: {
-  filter?: ModelFilter;
-  sort?: ModelSortField;
-  descending?: boolean;
-  limit?: number;
-}): Promise<UnifiedModel[]> {
+/**
+ * Filter, sort and cut the unified models. A sort by price (`cost_input`,
+ * `cost_output`) leaves subscription-plan catalogues out, see `PlanOptions`;
+ * a `provider` filter names its catalogue, plan or not, and gets it.
+ */
+export async function findModels(
+  options: {
+    filter?: ModelFilter;
+    sort?: ModelSortField;
+    descending?: boolean;
+    limit?: number;
+  } & PlanOptions,
+): Promise<UnifiedModel[]> {
   let models = await fetchUnifiedModels();
 
   if (options.filter) {
     models = filterModels(models, options.filter);
+  }
+
+  const byPrice = options.sort === "cost_input" || options.sort === "cost_output";
+  if (byPrice && !options.filter?.provider) {
+    models = leaveOutPlans(models, options);
   }
 
   if (options.sort) {

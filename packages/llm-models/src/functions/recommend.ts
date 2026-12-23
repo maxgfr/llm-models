@@ -1,5 +1,5 @@
 import type { ModelFilter, ModelSortField, UnifiedModel } from "../types.js";
-import { findModels } from "./search.js";
+import { findModels, leaveOutPlans, type PlanOptions } from "./search.js";
 
 export interface UseCasePreset {
   description: string;
@@ -56,9 +56,10 @@ export function listUseCases(): Record<string, UseCasePreset> {
   return PRESETS;
 }
 
+/** The models of a use-case preset, without subscription-plan catalogues (see `PlanOptions`). */
 export async function recommendModels(
   useCase: string,
-  options?: { limit?: number; maxCost?: number; minContext?: number },
+  options?: { limit?: number; maxCost?: number; minContext?: number } & PlanOptions,
 ): Promise<{ preset: UseCasePreset; models: UnifiedModel[] }> {
   const preset = PRESETS[useCase];
   if (!preset) {
@@ -74,9 +75,16 @@ export async function recommendModels(
 
   // Deprecated models are on their way out: never recommend one.
   const limit = options?.limit ?? 10;
-  const models = (await findModels({ filter, sort: preset.sort, descending: preset.descending }))
-    .filter((m) => m.status !== "deprecated")
-    .slice(0, limit > 0 ? limit : undefined);
+  const matching = await findModels({
+    filter,
+    sort: preset.sort,
+    descending: preset.descending,
+    includePlans: true, // left out below, once the deprecated ones are gone
+  });
+  const models = leaveOutPlans(
+    matching.filter((m) => m.status !== "deprecated"),
+    options,
+  ).slice(0, limit > 0 ? limit : undefined);
 
   return { preset, models };
 }

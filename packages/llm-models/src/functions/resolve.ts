@@ -223,6 +223,11 @@ function planBase(id: string): string | null {
   return match ? id.slice(0, match.index) : null;
 }
 
+/** Whether a provider id is a subscription plan's catalogue ("zai-coding-plan"). */
+export function isPlanProvider(id: string): boolean {
+  return planBase(id) !== null;
+}
+
 /** An endpoint path made for coding tools: an "anthropic" or "coding" segment. */
 function servesCodingTools(path: string[]): boolean {
   return path.some((segment) => {

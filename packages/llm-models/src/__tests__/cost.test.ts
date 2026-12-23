@@ -246,3 +246,66 @@ describe("cheapestModels", () => {
     expect(await cheapestModels({ limit: 1 })).toHaveLength(1);
   });
 });
+
+describe("subscription-plan catalogues", () => {
+  const model = (id: string, input: number) => ({
+    ...mockModelsDevResponse.openai.models["gpt-4o"],
+    id,
+    name: id,
+    cost: { input, output: input },
+  });
+  const catalogue = (id: string, models: ReturnType<typeof model>[]) => ({
+    ...mockModelsDevResponse.openai,
+    id,
+    models: Object.fromEntries(models.map((m) => [m.id, m])),
+  });
+  const data = {
+    zai: catalogue("zai", [model("glm-paid", 1), model("glm-free", 0)]),
+    "zai-coding-plan": catalogue("zai-coding-plan", [model("glm-paid", 0)]),
+    "xiaomi-token-plan-sgp": catalogue("xiaomi-token-plan-sgp", [model("mimo", 0)]),
+  };
+  const mockPlans = () => {
+    globalThis.fetch = mock((url: string) =>
+      Promise.resolve(
+        new Response(JSON.stringify(url.includes("openrouter") ? mockOpenRouterResponse : data)),
+      ),
+    ) as typeof fetch;
+  };
+  const listed = ["zai/glm-free", "zai/glm-paid"];
+  const ids = (models: { id: string }[]) => models.map((m) => m.id);
+
+  it("are left out of cheapestModels, a genuinely free model is not", async () => {
+    mockPlans();
+    const { cheapestModels } = await import("../functions/cost");
+    const onPlansLeftOut = mock();
+    expect(ids(await cheapestModels({ onPlansLeftOut }))).toEqual([...listed, "openai/gpt-4o"]);
+    expect(onPlansLeftOut.mock.calls).toEqual([[2]]);
+    expect(await cheapestModels({ includePlans: true })).toHaveLength(5);
+  });
+
+  it("are left out of recommendModels", async () => {
+    mockPlans();
+    const { recommendModels } = await import("../functions/recommend");
+    const onPlansLeftOut = mock();
+    const { models } = await recommendModels("tool-use", { onPlansLeftOut });
+    expect(ids(models)).toEqual(listed);
+    expect(onPlansLeftOut.mock.calls).toEqual([[2]]);
+    expect((await recommendModels("tool-use", { includePlans: true })).models).toHaveLength(4);
+  });
+
+  it("are left out of findModels only when it sorts by price", async () => {
+    mockPlans();
+    const { findModels } = await import("../functions/search");
+    const { query } = await import("../functions/query");
+    const priced = [...listed, "openai/gpt-4o"];
+    expect(ids(await findModels({ sort: "cost_input" }))).toEqual(priced);
+    expect(ids(await query().sortBy("cost_output").execute())).toEqual(priced);
+    expect(await query().sortBy("cost_input").includePlans().execute()).toHaveLength(5);
+    expect(await findModels({ sort: "name" })).toHaveLength(5);
+    expect(await findModels({})).toHaveLength(5);
+    const filter = { provider: "zai-coding-plan" };
+    expect(ids(await findModels({ filter, sort: "cost_input" }))).toEqual([
+      "zai-coding-plan/glm-paid",
+    ]);
+  });
+});

@@ -1,7 +1,7 @@
 import type { Capabilities, CostEstimate, UnifiedModel } from "../types.js";
 import { fetchUnifiedModels } from "./normalize.js";
 import { findModel } from "./resolve.js";
-import { filterModels, sortModels } from "./search.js";
+import { filterModels, leaveOutPlans, type PlanOptions, sortModels } from "./search.js";
 
 export interface CostProjection {
   daily_cost_usd: number;
@@ -80,11 +80,14 @@ export async function estimateCost(options: {
   });
 }
 
-export async function cheapestModels(options?: {
-  minContext?: number;
-  capability?: keyof Capabilities;
-  limit?: number;
-}): Promise<UnifiedModel[]> {
+/** The cheapest models by input price, without subscription-plan catalogues (see `PlanOptions`). */
+export async function cheapestModels(
+  options?: {
+    minContext?: number;
+    capability?: keyof Capabilities;
+    limit?: number;
+  } & PlanOptions,
+): Promise<UnifiedModel[]> {
   let models = await fetchUnifiedModels();
 
   // Only priced models, and never a deprecated one: it is on its way out.
@@ -95,7 +98,7 @@ export async function cheapestModels(options?: {
     capability: options?.capability,
   });
 
-  models = sortModels(models, "cost_input");
+  models = sortModels(leaveOutPlans(models, options), "cost_input");
 
   // 0 (or less) means all, as for find and recommend.
   const limit = options?.limit ?? 10;

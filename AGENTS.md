@@ -85,7 +85,8 @@ From `packages/llm-models`:
     `EXCLUDED_TOKENS` keeps specialised variants (`-legal`, `-healthcare`, `-search`…) out of every tier, and a fast
     pick's family may only add fast tokens to the flagship's
   - `functions/fields.ts` - readField/formatFields: dotted-path `--field` extraction
-  - `functions/search.ts` - filterModels, sortModels, findModels
+  - `functions/search.ts` - filterModels, sortModels, findModels; `leaveOutPlans` drops subscription-plan catalogues
+    (`isPlanProvider` in `resolve.ts`) from `cheapest`, `recommend` and sorts by cost unless `includePlans`
   - `functions/compare.ts` - compareModels (side-by-side)
   - `functions/provider.ts` - getProvider, listProviders (`{ browser }` attaches CORS verdicts, cached per origin)
   - `functions/browser-models.ts` - listBrowserModels, recommendBrowserModel: WebLLM models that run

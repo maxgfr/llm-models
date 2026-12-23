@@ -172,6 +172,37 @@ describe("MCP server", () => {
     expect(providers[0].models).toBeUndefined();
   });
 
+  it("leaves subscription-plan catalogues out of price rankings and says so", async () => {
+    const saved = globalThis.fetch;
+    const plan = { ...modelsDev.openai, id: "openai-coding-plan" };
+    globalThis.fetch = (async (input: string | URL) =>
+      new Response(
+        JSON.stringify(
+          String(input).includes("openrouter")
+            ? openRouter
+            : { ...modelsDev, "openai-coding-plan": plan },
+        ),
+      )) as typeof fetch;
+    try {
+      for (const [name, args] of [
+        ["cheapest_models", {}],
+        ["recommend_models", { use_case: "tool-use" }],
+        ["find_models", { sort: "cost_input" }],
+      ] as const) {
+        const result = await client.callTool({ name, arguments: args });
+        const [, note] = result.content as { type: string; text: string }[];
+        expect(text(result)).toContain("openai/gpt-4o-mini");
+        expect(text(result)).not.toContain("openai-coding-plan");
+        expect(note.text).toContain("2 subscription-plan models left out");
+        const all = await client.callTool({ name, arguments: { ...args, include_plans: true } });
+        expect(text(all)).toContain("openai-coding-plan");
+        expect(all.content).toHaveLength(1);
+      }
+    } finally {
+      globalThis.fetch = saved;
+    }
+  });
+
   describe("when services are down", () => {
     let saved: typeof fetch;
     beforeAll(() => {

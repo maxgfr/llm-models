@@ -47,7 +47,7 @@ import { fetchUnifiedModels } from "./functions/normalize.js";
 import { getProvider, listProviders } from "./functions/provider.js";
 import { listUseCases, recommendModels } from "./functions/recommend.js";
 import { findModel, resolveModel } from "./functions/resolve.js";
-import { filterModels, sortModels } from "./functions/search.js";
+import { findModels } from "./functions/search.js";
 import { listSpeechModels } from "./functions/speech.js";
 import { getStats } from "./functions/stats.js";
 import { listVideoModels } from "./functions/video.js";
@@ -373,6 +373,14 @@ export function createProgram(): Command {
       }
     });
 
+  // On stderr: stdout may be JSON, CSV or ids.
+  const notePlansLeftOut = (count: number): void => {
+    if (program.opts().quiet) return;
+    console.error(
+      `(${count} subscription-plan model${count === 1 ? "" : "s"} left out, --include-plans to show)`,
+    );
+  };
+
   // --- Raw proxy commands ---
 
   program
@@ -472,6 +480,10 @@ export function createProgram(): Command {
     .addOption(choice("--sort <field>", "Sort by", SORT_FIELDS))
     .option("--desc", "Sort descending (needs --sort, or defaults.sort in the config)")
     .option(
+      "--include-plans",
+      "Keep subscription-plan catalogues, which a sort by cost leaves out without -p",
+    )
+    .option(
       "-n, --limit <n>",
       "Max results; 0 = all (default: 20 in table/markdown output, all otherwise)",
       integer,
@@ -498,6 +510,7 @@ export function createProgram(): Command {
           family?: string;
           sort?: ModelSortField;
           desc?: boolean;
+          includePlans?: boolean;
           limit?: number;
           count?: boolean;
           idsOnly?: boolean;
@@ -527,8 +540,13 @@ export function createProgram(): Command {
           family: options.family,
         };
 
-        let models = filterModels(await fetchUnifiedModels(), filter);
-        if (sort) models = sortModels(models, sort, descending);
+        let models = await findModels({
+          filter,
+          sort,
+          descending,
+          includePlans: options.includePlans,
+          onPlansLeftOut: notePlansLeftOut,
+        });
         const matching = models.length;
 
         // A human reading a table wants a screenful; a script wants everything.
@@ -821,6 +839,7 @@ export function createProgram(): Command {
     .description("Find the cheapest models matching your criteria")
     .addOption(choice("-C, --capability <cap>", "Filter by capability", CAPABILITIES))
     .option("--min-context <n>", "Min context window size", integer)
+    .option("--include-plans", "Keep subscription-plan catalogues, left out by default")
     .option("-n, --limit <n>", "Max results; 0 = all", integer, 10)
     .option("--json", "Output raw JSON")
     .addOption(choice("--format <fmt>", "Output format", FORMATS))
@@ -828,6 +847,7 @@ export function createProgram(): Command {
       async (options: {
         capability?: keyof Capabilities;
         minContext?: number;
+        includePlans?: boolean;
         limit?: number;
         json?: boolean;
         format?: OutputFormat;
@@ -836,6 +856,8 @@ export function createProgram(): Command {
           capability: options.capability,
           minContext: options.minContext,
           limit: options.limit,
+          includePlans: options.includePlans,
+          onPlansLeftOut: notePlansLeftOut,
         });
 
         const fmt = resolveFormat(options);
@@ -1127,6 +1149,7 @@ export function createProgram(): Command {
     .addArgument(new Argument("[use-case]", "Use case").choices(Object.keys(listUseCases())))
     .option("--max-cost <n>", "Max input cost budget ($/M tokens)", decimal)
     .option("--min-context <n>", "Min context window", integer)
+    .option("--include-plans", "Keep subscription-plan catalogues, left out by default")
     .option("-n, --limit <n>", "Max results; 0 = all", integer, 10)
     .option("--list", "List available use cases")
     .option("--json", "Output raw JSON")
@@ -1137,6 +1160,7 @@ export function createProgram(): Command {
         options: {
           maxCost?: number;
           minContext?: number;
+          includePlans?: boolean;
           limit?: number;
           list?: boolean;
           json?: boolean;
@@ -1156,6 +1180,8 @@ export function createProgram(): Command {
           maxCost: options.maxCost,
           minContext: options.minContext,
           limit: options.limit,
+          includePlans: options.includePlans,
+          onPlansLeftOut: notePlansLeftOut,
         });
 
         const fmt = resolveFormat(options);

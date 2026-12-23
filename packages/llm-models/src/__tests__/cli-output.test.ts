@@ -208,6 +208,55 @@ describe("find output", () => {
   });
 });
 
+describe("subscription-plan catalogues", () => {
+  let planHome = "";
+  const inPlanHome = (...args: string[]) => runIn(planHome, ...args);
+  const note = "(1 subscription-plan model left out, --include-plans to show)\n";
+
+  beforeAll(() => {
+    planHome = mkdtempSync(join(tmpdir(), "llm-models-plan-"));
+    const cacheDir = join(planHome, ".cache", "llm-models");
+    mkdirSync(cacheDir, { recursive: true });
+    const catalogue = (id: string, models: Record<string, ReturnType<typeof modelsDevModel>>) => ({
+      ...modelsDev.acme,
+      id,
+      models,
+    });
+    const data = {
+      acme: catalogue("acme", { free: modelsDevModel("free", 0, 0) }),
+      "acme-coding-plan": catalogue("acme-coding-plan", { paid: modelsDevModel("paid", 0, 0) }),
+    };
+    const write = (key: string, value: unknown) =>
+      writeFileSync(
+        join(cacheDir, `${key}.json`),
+        JSON.stringify({ timestamp: Date.now(), data: value }),
+      );
+    write("openrouter", openRouter);
+    write("models-dev", data);
+  });
+  afterAll(() => rmSync(planHome, { recursive: true, force: true }));
+
+  it("are left out of cheapest, recommend and a sort by cost, with a line on stderr", async () => {
+    for (const command of [
+      ["cheapest"],
+      ["recommend", "tool-use"],
+      ["find", "--sort", "cost_input"],
+    ]) {
+      const { stdout, stderr } = await inPlanHome(...command, "--format", "csv");
+      expect(stdout).toContain("acme/free");
+      expect(stdout).not.toContain("acme-coding-plan");
+      expect(stderr).toBe(note);
+    }
+  });
+
+  it("are kept by --include-plans", async () => {
+    const { stdout, stderr } = await inPlanHome("cheapest", "--include-plans", "--format", "csv");
+    expect(stdout).toContain("acme/free");
+    expect(stdout).toContain("acme-coding-plan/paid");
+    expect(stderr).toBe("");
+  });
+});
+
 describe("model lookup", () => {
   it("info finds the exact id among ids that contain it", async () => {
     const { stdout, code } = await run("info", "gpt-4o", "--field", "id");

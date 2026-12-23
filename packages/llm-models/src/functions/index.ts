@@ -33,6 +33,7 @@ export { getProvider, listProviders } from "./provider.js";
 export { QueryBuilder, query } from "./query.js";
 export { listUseCases, recommendModels } from "./recommend.js";
 export { findModel, pickBestModel, providersForEndpoint, resolveModel } from "./resolve.js";
+export type { PlanOptions } from "./search.js";
 export { filterModels, findModels, sortModels } from "./search.js";
 export type { ListSpeechModelsOptions } from "./speech.js";
 export {

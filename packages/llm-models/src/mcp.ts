@@ -10,7 +10,7 @@ import { fetchUnifiedModels } from "./functions/normalize.js";
 import { getProvider, listProviders } from "./functions/provider.js";
 import { listUseCases, recommendModels } from "./functions/recommend.js";
 import { findModel, resolveModel } from "./functions/resolve.js";
-import { findModels } from "./functions/search.js";
+import { findModels, type PlanOptions } from "./functions/search.js";
 import { listSpeechModels } from "./functions/speech.js";
 import { getStats } from "./functions/stats.js";
 import { listVideoModels } from "./functions/video.js";
@@ -36,6 +36,25 @@ function mediaList(all: unknown[], shown: unknown[], missing: string[]): ToolRes
   };
 }
 
+/** The result of `load` as JSON, followed by a line when it left plan catalogues out. */
+async function withoutPlans(
+  includePlans: boolean | undefined,
+  load: (plans: PlanOptions) => Promise<unknown>,
+): Promise<ToolResult> {
+  let leftOut = 0;
+  const result = json(
+    await load({
+      includePlans,
+      onPlansLeftOut: (count) => {
+        leftOut = count;
+      },
+    }),
+  );
+  if (leftOut === 0) return result;
+  const note = `${leftOut} subscription-plan model${leftOut === 1 ? "" : "s"} left out. Set include_plans to list them.`;
+  return { content: [...result.content, { type: "text", text: note }] };
+}
+
 function failure(message: string): ToolResult {
   return { content: [{ type: "text", text: message }], isError: true };
 }
@@ -45,6 +64,12 @@ const USE_CASES = Object.keys(listUseCases()) as [string, ...string[]];
 const capability = CapabilityEnum.optional().describe("Required capability");
 const limit = z.number().int().min(0).optional().describe("Max results (0 = all)");
 const minContext = z.number().int().min(0).optional().describe("Minimum context window, tokens");
+const includePlans = z
+  .boolean()
+  .optional()
+  .describe(
+    "Keep subscription-plan catalogues (zai-coding-plan…), mostly listed at $0; left out by default",
+  );
 const endpoint = z
   .string()
   .optional()
@@ -59,7 +84,7 @@ export function createMcpServer(): McpServer {
     "find_models",
     {
       description:
-        "Discover LLM models across OpenRouter and models.dev with filters and sorting. Defaults to 20 results.",
+        "Discover LLM models across OpenRouter and models.dev with filters and sorting. Defaults to 20 results. A sort by cost leaves subscription-plan catalogues out, unless provider or include_plans asks for them.",
       inputSchema: {
         provider,
         capability,
@@ -72,12 +97,14 @@ export function createMcpServer(): McpServer {
         family: z.string().optional().describe("Model family, e.g. gpt, claude, gemini"),
         sort: ModelSortFieldSchema.optional().describe("Sort field"),
         descending: z.boolean().optional(),
+        include_plans: includePlans,
         limit,
       },
     },
     async (params) =>
-      json(
-        await findModels({
+      withoutPlans(params.include_plans, (plans) =>
+        findModels({
+          ...plans,
           filter: {
             provider: params.provider,
             capability: params.capability,
@@ -183,11 +210,12 @@ export function createMcpServer(): McpServer {
     "cheapest_models",
     {
       description: "Find the cheapest non-deprecated LLM models matching criteria",
-      inputSchema: { capability, min_context: minContext, limit },
+      inputSchema: { capability, min_context: minContext, include_plans: includePlans, limit },
     },
     async (params) =>
-      json(
-        await cheapestModels({
+      withoutPlans(params.include_plans, (plans) =>
+        cheapestModels({
+          ...plans,
           capability: params.capability,
           minContext: params.min_context,
           limit: params.limit,
@@ -228,11 +256,19 @@ export function createMcpServer(): McpServer {
         use_case: z.enum(USE_CASES),
         max_cost: z.number().optional().describe("Max input cost, $/million tokens"),
         min_context: minContext,
+        include_plans: includePlans,
         limit,
       },
     },
-    async ({ use_case, max_cost, min_context, limit }) =>
-      json(await recommendModels(use_case, { maxCost: max_cost, minContext: min_context, limit })),
+    async ({ use_case, max_cost, min_context, include_plans, limit }) =>
+      withoutPlans(include_plans, (plans) =>
+        recommendModels(use_case, {
+          ...plans,
+          maxCost: max_cost,
+          minContext: min_context,
+          limit,
+        }),
+      ),
   );
 
   server.registerTool(

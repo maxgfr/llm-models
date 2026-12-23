@@ -6,6 +6,7 @@ export class QueryBuilder {
   private sortField?: ModelSortField;
   private sortDesc = false;
   private maxResults?: number;
+  private plans = false;
 
   provider(id: string): this {
     this.filter.provider = id;
@@ -63,12 +64,19 @@ export class QueryBuilder {
     return this;
   }
 
+  /** Keep subscription-plan catalogues in a sort by price, which leaves them out. */
+  includePlans(include = true): this {
+    this.plans = include;
+    return this;
+  }
+
   async execute(): Promise<UnifiedModel[]> {
     return findModels({
       filter: this.filter,
       sort: this.sortField,
       descending: this.sortDesc,
       limit: this.maxResults,
+      includePlans: this.plans,
     });
   }
 }
