@@ -30,6 +30,16 @@ export interface ModelDiff {
   total_after: number;
 }
 
+/** Long-context prices, each under the name of the field and of the threshold it applies above. */
+function tierPrices(model: UnifiedModel): Map<string, number> {
+  return new Map(
+    (model.cost?.tiers ?? []).flatMap((tier): [string, number][] => [
+      [`cost_input_above_${tier.above_input_tokens}`, tier.input],
+      [`cost_output_above_${tier.above_input_tokens}`, tier.output],
+    ]),
+  );
+}
+
 /**
  * Changes since the previous diffModels() call. Each call compares against the
  * snapshot the previous call saved, then saves the current list in its place,
@@ -98,6 +108,13 @@ export async function diffModels(): Promise<ModelDiff> {
         old_value: prev.cost?.output ?? null,
         new_value: model.cost?.output ?? null,
       });
+    }
+    const oldTiers = tierPrices(prev);
+    const newTiers = tierPrices(model);
+    for (const field of new Set([...oldTiers.keys(), ...newTiers.keys()])) {
+      const old_value = oldTiers.get(field) ?? null;
+      const new_value = newTiers.get(field) ?? null;
+      if (old_value !== new_value) priceChanges.push({ model_id: id, field, old_value, new_value });
     }
 
     // Status changes

@@ -86,8 +86,10 @@ const mockModelsDevResponse = {
   },
 };
 
-/** Serve the fixtures with gpt-4o's input price set to `inputPerMillion`. */
-function mockFetch(inputPerMillion = 2.5) {
+type Tier = { input: number; output: number; tier: { type: string; size: number } };
+
+/** Serve the fixtures with gpt-4o's input price set to `inputPerMillion`, and these long-context prices. */
+function mockFetch(inputPerMillion = 2.5, tiers?: Tier[]) {
   // Drop the cached API responses so the next fetch sees this mock.
   removeCache("openrouter");
   removeCache("models-dev");
@@ -95,6 +97,7 @@ function mockFetch(inputPerMillion = 2.5) {
   openrouter.data[0].pricing.prompt = String(inputPerMillion / 1_000_000);
   const modelsDev = structuredClone(mockModelsDevResponse);
   modelsDev.openai.models["gpt-4o"].cost.input = inputPerMillion;
+  if (tiers) Object.assign(modelsDev.openai.models["gpt-4o"].cost, { tiers });
   globalThis.fetch = mock((url: string) => {
     const body = url.includes("openrouter") ? openrouter : modelsDev;
     return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
@@ -139,6 +142,32 @@ describe("diffModels", () => {
     expect(third.price_changes).toHaveLength(0);
     expect(third.added).toHaveLength(0);
     expect(third.removed).toHaveLength(0);
+  });
+
+  it("reports a change of long-context prices", async () => {
+    const tier = (size: number, input: number, output: number): Tier => ({
+      input,
+      output,
+      tier: { type: "context", size },
+    });
+    mockFetch(2.5, [tier(200_000, 5, 20), tier(500_000, 8, 30)]);
+    await diffModels();
+    mockFetch(2.5, [tier(200_000, 6, 20), tier(700_000, 8, 30)]);
+
+    const change = (field: string, old_value: number | null, new_value: number | null) => ({
+      model_id: "openai/gpt-4o",
+      field,
+      old_value,
+      new_value,
+    });
+    expect((await diffModels()).price_changes).toEqual([
+      change("cost_input_above_200000", 5, 6),
+      change("cost_input_above_500000", 8, null),
+      change("cost_output_above_500000", 30, null),
+      change("cost_input_above_700000", null, 8),
+      change("cost_output_above_700000", null, 30),
+    ]);
+    expect((await diffModels()).price_changes).toHaveLength(0);
   });
 
   it("uses a pre-1.5 unified.json once as the baseline, then drops it", async () => {
