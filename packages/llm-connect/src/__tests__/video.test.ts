@@ -43,6 +43,64 @@ function fakeFetch(route: (url: string, method: string) => { status?: number; bo
   return { fetch, calls };
 }
 
+describe("first frame and path of a model", () => {
+  const image = { data: new Uint8Array([1, 2, 3]), mediaType: "image/png" };
+  const data = "data:image/png;base64,AQID";
+  const queued = () =>
+    fakeFetch((url) => ({ body: { request_id: "r1", response_url: `${url}/requests/r1` } }));
+
+  it("starts Kling 4.5 at fal from the image, at the length asked for", async () => {
+    const fal = queued();
+    await startVideo(
+      { provider: "fal", apiKey: "k", model: "kling/v4.5-preview/image-to-video" },
+      { prompt: "wind", image, durationS: 3, resolution: "480p" },
+      { fetch: fal.fetch },
+    );
+    expect(fal.calls[0]?.url).toBe("https://queue.fal.run/kling/v4.5-preview/image-to-video");
+    expect(fal.calls[0]?.body).toEqual({
+      prompt: "wind",
+      start_image_url: data,
+      duration: 3,
+      resolution: "480p",
+    });
+  });
+
+  it("starts Kling 4.5 at Replicate from the image", async () => {
+    const replicate = fakeFetch(() => ({
+      body: {
+        id: "p1",
+        status: "starting",
+        urls: { get: "https://api.replicate.com/v1/predictions/p1" },
+      },
+    }));
+    await startVideo(
+      { provider: "replicate", apiKey: "k", model: "kwaivgi/kling-v4.5-preview" },
+      { prompt: "wind", image, durationS: 3 },
+      { fetch: replicate.fetch },
+    );
+    expect(replicate.calls[0]?.body).toEqual({
+      input: { prompt: "wind", start_image: data, duration: 3 },
+    });
+  });
+
+  it("calls a fal model at its own path and keeps the SDK's field elsewhere", async () => {
+    for (const [model, path] of [
+      ["fal-ai/wan/image-to-video", "fal-ai/wan/image-to-video"],
+      ["luma-ray-2", "fal-ai/luma-ray-2"],
+      ["bytedance/seedance-2.6/image-to-video", "bytedance/seedance-2.6/image-to-video"],
+    ] as const) {
+      const fal = queued();
+      await startVideo(
+        { provider: "fal", apiKey: "k", model },
+        { prompt: "wind", image },
+        { fetch: fal.fetch },
+      );
+      expect(fal.calls[0]?.url).toBe(`https://queue.fal.run/${path}`);
+      expect(fal.calls[0]?.body).toEqual({ prompt: "wind", image_url: data });
+    }
+  });
+});
+
 describe("OpenRouter video jobs", () => {
   const settings = {
     provider: "openrouter" as const,
