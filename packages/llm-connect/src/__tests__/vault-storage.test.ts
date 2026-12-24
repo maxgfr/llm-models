@@ -221,6 +221,26 @@ describe("migrateToVault", () => {
     expect((await from.load())?.apiKey).toBe("test-key-1");
   });
 
+  it("says that a key to remember only stays for the page in a memory vault", async () => {
+    const from = webStorage({ prefsKey: "prefs", apiKeyKey: "key" });
+    const settings = { apiKey: "test-key-1", model: "gpt", providerId: "openai" };
+    await from.save(settings, { rememberKey: true });
+    const g = globalThis as { indexedDB?: IDBFactory };
+    g.indexedDB = undefined;
+    const vault = createKeyVault({ dbName: "vault" });
+    await vault.create(PASSPHRASE);
+    const to = vaultStorage({ vault, prefsKey: "prefs" });
+    expect(await to.save(settings, { rememberKey: true })).toBe(false);
+    expect((await to.load())?.apiKey).toBe("test-key-1");
+    // Asked for the page only: that is what it got
+    expect(await to.save(settings, { rememberKey: false })).toBe(true);
+    // The app's own wrapper around it: the old copy is the only one that outlives the page
+    await from.save(settings, { rememberKey: true });
+    expect(await migrateToVault(from, { ...to })).toBe(false);
+    expect(stores.local.getItem("key")).toBe("test-key-1");
+    expect((await from.load())?.apiKey).toBe("test-key-1");
+  });
+
   it("keeps the old copy when pqbox cannot load and the vault keeps secrets for the page", async () => {
     const from = secureStorage({ prefsKey: "old-prefs", dbName: "old-secrets" });
     await from.save(

@@ -118,7 +118,8 @@ export function vaultStorage<E extends object = object>({
         throw error;
       }
       page = apiKey && !rememberKey ? { settings: held, stored: true } : null;
-      return true;
+      // A key to remember that the vault only holds for the page is gone at the next reload
+      return !(apiKey && rememberKey) || vault.persistent;
     },
     async clear() {
       const prefs = readPrefs<E>(prefsKey);
@@ -186,9 +187,9 @@ export async function migrateToVault<E extends object = object>(
     if (!backing.vault.persistent) return false;
   }
   // Stored first, so a locked vault or a failed write leaves the old copy in place
-  if ((await to.save(settings, { rememberKey: true })) === false) return false;
+  const stored = await to.save(settings, { rememberKey: true });
   // Cleared only once the key is read back from storage that outlives the page
-  if (!(await storedDurably(to, settings))) {
+  if (stored === false || !(await storedDurably(to, settings))) {
     // `to` may share `from`'s prefsKey: put `from`'s own preferences back
     await from.save(settings, { rememberKey: saved.rememberKey === true });
     return false;
