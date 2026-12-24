@@ -16,16 +16,32 @@ export type WhisperPreset = "fast" | "balanced" | "accurate";
 
 export interface WhisperPresetInfo {
   model: string;
-  /** Approximate download, in MB, cached by the browser after the first use. */
+  /**
+   * Approximate download, in MB, cached by the browser after the first use: with WebGPU, which
+   * takes larger files and is used wherever the browser has it. {@link whisperDownloadSize}
+   * answers for this browser.
+   */
   size: number;
+  /** The same on WebAssembly, whose files are quantized to 8 bits. */
+  wasmSize: number;
   /** Runs at a usable speed without WebGPU. */
   wasm: boolean;
 }
 
 export const WHISPER_PRESETS: Readonly<Record<WhisperPreset, WhisperPresetInfo>> = {
-  fast: { model: "onnx-community/whisper-base_timestamped", size: 80, wasm: true },
-  balanced: { model: "onnx-community/whisper-small_timestamped", size: 250, wasm: true },
-  accurate: { model: "onnx-community/whisper-large-v3-turbo_timestamped", size: 600, wasm: false },
+  fast: { model: "onnx-community/whisper-base_timestamped", size: 210, wasmSize: 80, wasm: true },
+  balanced: {
+    model: "onnx-community/whisper-small_timestamped",
+    size: 590,
+    wasmSize: 250,
+    wasm: true,
+  },
+  accurate: {
+    model: "onnx-community/whisper-large-v3-turbo_timestamped",
+    size: 1610,
+    wasmSize: 1090,
+    wasm: false,
+  },
 };
 
 /** Sample rate Whisper listens at. */
@@ -57,6 +73,12 @@ export async function hasWebGpu(): Promise<boolean> {
 /** The preset to offer by default: the accurate one on WebGPU, the fast one otherwise. */
 export async function recommendedWhisperPreset(): Promise<WhisperPreset> {
   return (await hasWebGpu()) ? "accurate" : "fast";
+}
+
+/** Approximate download of a preset on this browser, in MB: what {@link loadWhisper} would fetch. */
+export async function whisperDownloadSize(preset: WhisperPreset): Promise<number> {
+  const info = WHISPER_PRESETS[preset];
+  return (await hasWebGpu()) ? info.size : info.wasmSize;
 }
 
 export interface WhisperProgress {

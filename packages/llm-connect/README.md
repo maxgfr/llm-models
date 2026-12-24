@@ -939,11 +939,14 @@ https://*.hf.co`) in `connect-src`.
 [transformers.js](https://github.com/huggingface/transformers.js) (install
 `@huggingface/transformers`): no key, nothing leaves the device, same `Transcript` shape.
 
-| Preset | Model | Download |
-| --- | --- | --- |
-| `fast` | `onnx-community/whisper-base_timestamped` | ~80 MB |
-| `balanced` | `onnx-community/whisper-small_timestamped` | ~250 MB |
-| `accurate` | `onnx-community/whisper-large-v3-turbo_timestamped` (WebGPU) | ~600 MB |
+| Preset | Model | Download with WebGPU | On WebAssembly |
+| --- | --- | --- | --- |
+| `fast` | `onnx-community/whisper-base_timestamped` | ~210 MB | ~80 MB |
+| `balanced` | `onnx-community/whisper-small_timestamped` | ~590 MB | ~250 MB |
+| `accurate` | `onnx-community/whisper-large-v3-turbo_timestamped` | ~1.6 GB | too slow |
+
+`await whisperDownloadSize(preset)` gives the one that applies to the browser, in MB, to show it
+before the download.
 
 ```ts
 // On the page: decode any audio or video file to 16 kHz mono samples
