@@ -3,7 +3,7 @@ import type { UnifiedModel } from "../types.js";
 import { fetchUnifiedData } from "./normalize.js";
 
 /** diff's own baseline, written only by diffModels. */
-const SNAPSHOT_KEY = "snapshot";
+export const SNAPSHOT_KEY = "snapshot";
 /** Before 1.5, every command rewrote this file; read once as a baseline, then dropped. */
 const LEGACY_SNAPSHOT_KEY = "unified";
 
@@ -50,8 +50,8 @@ export async function diffModels(): Promise<ModelDiff> {
   const legacy = saved ? null : readBaseline(LEGACY_SNAPSHOT_KEY);
   const snapshot = saved ?? legacy;
   // Stamped with the time this diff reports, which the next one returns as timestamp_previous
-  writeCache(SNAPSHOT_KEY, current, now);
-  if (legacy) removeCache(LEGACY_SNAPSHOT_KEY);
+  const written = writeCache(SNAPSHOT_KEY, current, now);
+  if (legacy && written) removeCache(LEGACY_SNAPSHOT_KEY);
 
   if (!snapshot) {
     return {

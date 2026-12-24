@@ -89,13 +89,18 @@ export function readCache<T>(key: string, ttlMs = cacheTtl): T | null {
   }
 }
 
-/** Best effort: a store that cannot write must never fail the command that fetched the data. */
-export function writeCache<T>(key: string, data: T, timestamp = Date.now()): void {
-  if (!cacheEnabled) return;
+/**
+ * Best effort: a store that cannot write must never fail the command that fetched the data.
+ * Returns whether the entry was stored.
+ */
+export function writeCache<T>(key: string, data: T, timestamp = Date.now()): boolean {
+  if (!cacheEnabled) return false;
   try {
     store.write(key, { timestamp, data });
+    return true;
   } catch (err) {
     debug(`cache ${key}: not written (${err instanceof Error ? err.message : String(err)})`);
+    return false;
   }
 }
 

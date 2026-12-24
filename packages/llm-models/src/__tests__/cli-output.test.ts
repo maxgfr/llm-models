@@ -593,6 +593,24 @@ describe("incomplete evidence", () => {
     expect(stderr).toContain("Cannot compare: OpenRouter unavailable");
   });
 
+  it("diff does not announce a baseline it could not save", async () => {
+    const up = { "openrouter.ai": openRouter, "models.dev": modelsDev };
+    const uncached = await runInOutage(up, "--no-cache", "diff");
+    expect(uncached.code).toBe(0);
+    expect(uncached.stdout).toContain("No baseline saved");
+    expect(uncached.stderr).toBe("");
+
+    // A file where the cache directory goes: nothing can be written
+    writeFileSync(join(outageHome, ".cache"), "");
+    const failed = await runInOutage(up, "diff", "--json");
+    expect(JSON.parse(failed.stdout).timestamp_previous).toBeNull();
+    expect(failed.stderr).toContain("snapshot could not be saved");
+    rmSync(join(outageHome, ".cache"));
+
+    expect((await runInOutage(up, "diff")).stdout).toContain("Baseline saved");
+    rmSync(join(outageHome, ".cache"), { recursive: true });
+  });
+
   it("cost exits 1 for a model without a price, and info shows the long-context one", async () => {
     const args = ["cost", "acme/m", "-i", "300K", "-o", "1K", "--json"];
     const unknown = await runInOutage(provider(), "--no-cache", ...args);

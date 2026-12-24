@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -150,6 +150,15 @@ describe("diffModels", () => {
     expect(diff.timestamp_previous).not.toBeNull();
     expect(diff.removed).toEqual(["openai/gone"]);
     expect(existsSync(join(dir, "unified.json"))).toBe(false);
+  });
+
+  it("keeps the pre-1.5 baseline when the new snapshot cannot be written", async () => {
+    mockFetch();
+    writeCache("unified", await fetchUnifiedModels());
+    // A directory in its place: the write fails
+    mkdirSync(join(dir, "snapshot.json"));
+    await diffModels();
+    expect(existsSync(join(dir, "unified.json"))).toBe(true);
   });
 
   it("does not persist a snapshot when the cache is disabled", async () => {

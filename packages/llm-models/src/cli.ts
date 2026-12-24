@@ -8,6 +8,7 @@ import {
   getCacheInfo,
   getCacheTtl,
   isCacheEnabled,
+  readSnapshot,
   setCacheEnabled,
   setCacheTtl,
 } from "./cache.js";
@@ -39,7 +40,7 @@ import {
 import { buildSlimCatalog } from "./functions/catalog.js";
 import { compareModels } from "./functions/compare.js";
 import { cheapestModels, estimateCost, projectCost } from "./functions/cost.js";
-import { diffModels } from "./functions/diff.js";
+import { diffModels, SNAPSHOT_KEY } from "./functions/diff.js";
 import { formatFields, parseFieldList } from "./functions/fields.js";
 import { listImageModels } from "./functions/image.js";
 import { latestModels, TIERS, type Tier } from "./functions/latest.js";
@@ -1607,6 +1608,13 @@ export function createProgram(): Command {
     .option("--json", "Output raw JSON")
     .action(async (options: { json?: boolean }) => {
       const diff = await diffModels();
+      // Saving is best effort, and off without a cache
+      const saved = readSnapshot(SNAPSHOT_KEY)?.timestamp === diff.timestamp_current;
+      if (!saved && isCacheEnabled()) {
+        console.error(
+          `Warning: the snapshot could not be saved in ${getCacheDir()}, the next diff will not start from this one`,
+        );
+      }
 
       if (options.json) {
         console.log(JSON.stringify(diff, null, 2));
@@ -1614,6 +1622,10 @@ export function createProgram(): Command {
       }
 
       if (!diff.timestamp_previous) {
+        if (!saved) {
+          console.log(`No baseline saved, so nothing to compare: ${diff.total_after} models.`);
+          return;
+        }
         console.log(`Baseline saved: ${diff.total_after} models.`);
         console.log("Run `llm-models diff` again later to see what changed since now.");
         return;
