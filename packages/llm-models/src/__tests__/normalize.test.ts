@@ -206,6 +206,38 @@ describe("normalizeOpenRouterModel", () => {
   });
 });
 
+describe("normalizeOpenRouterModel at no price", () => {
+  const route = (id: string, price = "0") =>
+    normalizeOpenRouterModel({
+      id,
+      canonical_slug: id,
+      name: id,
+      description: "",
+      created: 1700000000,
+      context_length: 1000,
+      supported_parameters: [],
+      architecture: {
+        modality: "text->text",
+        input_modalities: ["text"],
+        output_modalities: ["text"],
+        tokenizer: "Other",
+      },
+      pricing: { prompt: price, completion: price },
+      top_provider: { context_length: 1000, max_completion_tokens: null, is_moderated: false },
+      links: { details: "/test" },
+    }).cost;
+
+  it("prices a free route at $0", () => {
+    expect(route("acme/m:free")).toEqual({ input: 0, output: 0 });
+    expect(route("openrouter/free")).toEqual({ input: 0, output: 0 });
+  });
+
+  it("leaves the price of any other route unknown: it bills something else", () => {
+    expect(route("acme/m")).toBeUndefined();
+    expect(route("openrouter/auto", "-1")).toBeUndefined();
+  });
+});
+
 describe("normalizeModelsDevModel", () => {
   const mockModel: ModelsDevModel = {
     id: "gpt-4o",

@@ -36,13 +36,7 @@ function pricesFor(
   model: UnifiedModel,
   inputTokens: number,
 ): { input: number; output: number } | undefined {
-  // OpenRouter's free routes; its other models at 0 bill something else (per request, per image)
-  const route = model.openrouter_id ?? model.id;
-  if (!model.cost)
-    return route.endsWith(":free") || route === "openrouter/free"
-      ? { input: 0, output: 0 }
-      : undefined;
-  const tiers = (model.cost.tiers ?? []).filter((t) => inputTokens > t.above_input_tokens);
+  const tiers = (model.cost?.tiers ?? []).filter((t) => inputTokens > t.above_input_tokens);
   return tiers.at(-1) ?? model.cost;
 }
 

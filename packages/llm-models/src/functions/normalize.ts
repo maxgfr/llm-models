@@ -86,6 +86,8 @@ export function normalizeOpenRouterModel(model: OpenRouterModel): UnifiedModel {
   const promptCost = openRouterPriceToPerMillion(model.pricing.prompt);
   const completionCost = openRouterPriceToPerMillion(model.pricing.completion);
   const hasCost = promptCost > 0 || completionCost > 0;
+  // Its other models at 0 bill something else (per request, per image)
+  const isFree = model.id.endsWith(":free") || model.id === "openrouter/free";
 
   return {
     id: model.id,
@@ -112,7 +114,9 @@ export function normalizeOpenRouterModel(model: OpenRouterModel): UnifiedModel {
             : undefined,
           tiers: openRouterTiers(model.pricing),
         }
-      : undefined,
+      : isFree
+        ? { input: 0, output: 0 }
+        : undefined,
     modalities: {
       // OpenRouter names documents "file"; llm-models says "pdf", as models.dev does.
       input: [...new Set(model.architecture.input_modalities.map(normalizeModality))],
