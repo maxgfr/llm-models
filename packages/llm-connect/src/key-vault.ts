@@ -163,6 +163,8 @@ interface Backend {
   persistent: boolean;
   get(store: StoreName, key: string): Promise<unknown>;
   put(store: StoreName, key: string, value: unknown): Promise<void>;
+  /** Store a secret of the vault `id`; false, storing nothing, when it is not this vault any more. */
+  putSecret(id: Bytes, name: string, value: unknown): Promise<boolean>;
   /** False when the key exists already. */
   add(store: StoreName, key: string, value: unknown): Promise<boolean>;
   delete(store: StoreName, key: string): Promise<void>;
@@ -270,12 +272,23 @@ async function passphraseKeys(
   }
 }
 
+/** Whether a stored header is the one of the vault `id`. */
+function isHeaderOf(id: Bytes, stored: unknown): boolean {
+  const found = toBytes(stored)?.subarray(1, 1 + ID_BYTES);
+  return found?.length === id.length && id.every((byte, i) => byte === found[i]);
+}
+
 function memoryBackend(): Backend {
   const stores: Record<StoreName, Map<string, unknown>> = { meta: new Map(), secrets: new Map() };
   return {
     persistent: false,
     get: async (store, key) => stores[store].get(key),
     put: async (store, key, value) => void stores[store].set(key, value),
+    async putSecret(id, name, value) {
+      if (!isHeaderOf(id, stores.meta.get(HEADER_ID))) return false;
+      stores.secrets.set(name, value);
+      return true;
+    },
     async add(store, key, value) {
       if (stores[store].has(key)) return false;
       stores[store].set(key, value);
@@ -336,6 +349,20 @@ async function indexedDbBackend(dbName: string): Promise<Backend | null> {
     get: (store, key) => run([store], "readonly", (tx) => tx.objectStore(store).get(key)),
     async put(store, key, value) {
       await run([store], "readwrite", (tx) => tx.objectStore(store).put(value, key));
+    },
+    async putSecret(id, name, value) {
+      let stored = false;
+      // One transaction: another tab cannot replace the vault in between
+      await run([META, SECRETS], "readwrite", (tx) => {
+        const current = tx.objectStore(META).get(HEADER_ID);
+        current.onsuccess = () => {
+          if (!isHeaderOf(id, current.result)) return;
+          tx.objectStore(SECRETS).put(value, name);
+          stored = true;
+        };
+        return undefined;
+      });
+      return stored;
     },
     async add(store, key, value) {
       let added = false;
@@ -614,6 +641,20 @@ export function createKeyVault({
     return stored;
   }
 
+  /** Another tab reset the vault: its old key is worth nothing, start again from what is stored. */
+  async function vaultReplaced(): Promise<void> {
+    wipe();
+    let next: KeyVaultState = "locked";
+    try {
+      header = await readHeader();
+      if (!header) next = "empty";
+    } catch {
+      // Unreadable: locked, and unlock says why
+      header = null;
+    }
+    setState(next);
+  }
+
   async function reset(): Promise<void> {
     await load();
     wipe();
@@ -728,6 +769,8 @@ export function createKeyVault({
         const next = await sealHeader(pq, stored.id, raw, newPassphrase);
         await storage(() => (backend as Backend).put(META, HEADER_ID, encodeHeader(next)));
         header = next;
+        // The vault may be another one than when this page unlocked it
+        if (state === "unlocked") keep(raw);
       } finally {
         raw.fill(0);
       }
@@ -789,7 +832,10 @@ export function createKeyVault({
         pq.encrypt(stillUnlocked(at), bytes, { aad: ctx(LABELS.vaultRecord, id, utf8(name)) }),
       );
       bytes.fill(0);
-      await storage(() => (backend as Backend).put(SECRETS, name, record));
+      if (!(await storage(() => (backend as Backend).putSecret(id, name, record)))) {
+        await vaultReplaced();
+        throw new KeyVaultError("locked", "The vault was reset or replaced in another tab");
+      }
       touch();
     },
 

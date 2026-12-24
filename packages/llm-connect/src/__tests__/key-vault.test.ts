@@ -587,6 +587,31 @@ describe("createKeyVault", () => {
       expect(await reloaded.get("openai")).toBe("test-key-6");
     });
 
+    it("in another tab, stops this one from writing under the old vault key", async () => {
+      const stale = createKeyVault({ dbName: DB });
+      await stale.create(PASSPHRASE);
+      const other = createKeyVault({ dbName: DB });
+      await other.load();
+      await other.reset();
+      // Reset only: nothing to write to
+      await expect(stale.set("openai", "lost")).rejects.toMatchObject({ code: "locked" });
+      expect(stale.getState()).toBe("empty");
+      expect(await other.list()).toEqual([]);
+
+      await stale.create(PASSPHRASE);
+      await other.load();
+      await other.reset();
+      await other.create("another passphrase");
+      await other.set("openai", "test-key-1");
+      // Replaced: the new vault could not read a record of the old one
+      await expect(stale.set("openai", "test-key-2")).rejects.toMatchObject({ code: "locked" });
+      expect(stale.getState()).toBe("locked");
+      expect(await other.get("openai")).toBe("test-key-1");
+      await stale.unlock("another passphrase");
+      await stale.set("openai", "test-key-3");
+      expect(await other.get("openai")).toBe("test-key-3");
+    });
+
     it("works on a vault whose header is unreadable", async () => {
       await seed();
       await writeRecord("meta", "vault", new Uint8Array([2, 1, 2, 3]));
