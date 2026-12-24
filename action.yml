@@ -78,7 +78,9 @@ runs:
           const input = require('fs').readFileSync('/dev/stdin', 'utf-8');
           try {
             const data = JSON.parse(input);
-            console.log(Array.isArray(data) ? data.length : 1);
+            // compare and recommend wrap their models in an object
+            const models = Array.isArray(data?.models) ? data.models : data;
+            console.log(Array.isArray(models) ? models.length : 1);
           } catch { console.log(0); }
         ")
         echo "count=$COUNT" >> $GITHUB_OUTPUT

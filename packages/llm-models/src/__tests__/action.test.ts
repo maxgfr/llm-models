@@ -41,6 +41,8 @@ function substitute(text: string, context: Record<string, string>): string {
 
 /** The arguments the last `npx` stub received, after `-y llm-models@latest`. */
 let npxArgs: string[] = [];
+/** The `model-count` output of the last run. */
+let modelCount = "";
 
 /** Run the action's steps in order, in a fresh runner sandbox, with `npx` printing `json`. */
 async function runAction(json: string, inputs: Record<string, string>, stderr = "") {
@@ -93,6 +95,7 @@ async function runAction(json: string, inputs: Record<string, string>, stderr = 
     const result = /result<<EOF\n([\s\S]*?)\nEOF/.exec(output);
     if (result) context["steps.run.outputs.result"] = result[1];
   }
+  modelCount = /^count=(.*)$/m.exec(readFileSync(outputFile, "utf-8"))?.[1] ?? "";
   npxArgs = readFileSync(argsFile, "utf-8").split("\0").slice(2, -1);
   return results;
 }
@@ -120,6 +123,16 @@ describe("action.yml", () => {
       ["Run llm-models", 0],
       ["Check deprecated", 0],
     ]);
+  });
+
+  it("counts the models of every command, those that wrap them in an object included", async () => {
+    const list = JSON.parse(models);
+    for (const output of [list, { models: list, dimensions: {} }, { preset: {}, models: list }]) {
+      await runAction(JSON.stringify(output), {});
+      expect(modelCount).toBe("2");
+    }
+    await runAction(JSON.stringify({ preset: {}, models: [] }), {});
+    expect(modelCount).toBe("0");
   });
 
   it("enforces the budget on cost output", async () => {
