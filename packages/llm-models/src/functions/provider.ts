@@ -22,16 +22,19 @@ async function withBrowserSupport(
   browser: true | ProbeManyOptions,
 ): Promise<ProviderInfo[]> {
   const options = browser === true ? {} : browser;
-  const key = browserCacheKey(options.origin ?? DEFAULT_PROBE_ORIGIN);
+  const origin = options.origin ?? DEFAULT_PROBE_ORIGIN;
+  const key = browserCacheKey(origin);
   const cacheable = options.fetch === undefined;
 
-  // The file is one map for every provider, so each verdict also ages on its own.
+  // The file is one map for every provider, so each verdict also ages on its own. Two origins
+  // may share a file ("a-b.com" and "a.b.com"): each verdict says which one it is for.
   const now = Date.now();
   const fresh: Record<string, BrowserSupport> = {};
   for (const [id, support] of Object.entries(
     (cacheable ? readCache<Record<string, BrowserSupport>>(key) : null) ?? {},
   )) {
-    if (now - Date.parse(support.checked_at) <= getCacheTtl()) fresh[id] = support;
+    if (support.origin === origin && now - Date.parse(support.checked_at) <= getCacheTtl())
+      fresh[id] = support;
   }
 
   const missing = providers.filter((p) => !fresh[p.id]);

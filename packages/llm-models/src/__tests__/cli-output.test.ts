@@ -611,6 +611,31 @@ describe("incomplete evidence", () => {
     rmSync(join(outageHome, ".cache"), { recursive: true });
   });
 
+  it("provider --browser gives no verdict cached for another origin", async () => {
+    const cache = join(outageHome, ".cache", "llm-models");
+    mkdirSync(cache, { recursive: true });
+    const verdict = {
+      callable: true,
+      origin: "https://example.com",
+      evidence: "preflight",
+      checked_at: new Date().toISOString(),
+    };
+    // The name of the file is the same for both origins
+    writeFileSync(
+      join(cache, "browser-https_example_com.json"),
+      JSON.stringify({ timestamp: Date.now(), data: { openai: verdict } }),
+    );
+    const { stdout } = await runInOutage(
+      { "openrouter.ai": openRouter, "models.dev": modelsDev },
+      ...["provider", "openai", "--origin", "https://example-com", "--json"],
+    );
+    rmSync(join(outageHome, ".cache"), { recursive: true });
+    expect(JSON.parse(stdout).browser).toMatchObject({
+      callable: false,
+      origin: "https://example-com",
+    });
+  });
+
   it("cost exits 1 for a model without a price, and info shows the long-context one", async () => {
     const args = ["cost", "acme/m", "-i", "300K", "-o", "1K", "--json"];
     const unknown = await runInOutage(provider(), "--no-cache", ...args);
