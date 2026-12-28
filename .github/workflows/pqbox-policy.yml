@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   policy:
-    uses: maxgfr/pqbox/.github/workflows/consumer-policy.yml@f629f0f54679b93e47f96f017e3001412c226c6b
+    uses: maxgfr/pqbox/.github/workflows/consumer-policy.yml@4ca3d0b9d033b33e49f856632b149bf134ad6881
     with:
       policy-ref: f629f0f54679b93e47f96f017e3001412c226c6b
       require-llm-connect: false
